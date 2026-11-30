@@ -622,7 +622,7 @@ class MainWindow(QMainWindow):
         search_layout = QHBoxLayout()
         self.search_combo = QComboBox()
         self.search_combo.setEditable(True)
-        self.search_combo.setPlaceholderText("Type or select a concept... (Enter to search)")
+        self.search_combo.setPlaceholderText("Type or select a concept, or ROI numbers (#354378)... (Enter to search)")
         # Same reasoning as label_combo below: only _refresh_known_labels()
         # should change this list.
         self.search_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
@@ -1322,8 +1322,17 @@ class MainWindow(QMainWindow):
         clear any active similarity sort -- fetch_page's similarity-mode
         branch ignores label_filter entirely, so leaving a stale similarity
         ranking in place would make a brand-new search silently do nothing
-        until the ranking was cleared some other way."""
+        until the ranking was cleared some other way.
+
+        ROI numbers instead (``354378``, ``#354378``, ``354378, 12345``) open
+        just those boxes, as a list -- whatever their label, verified or not
+        -- so a box an outlier report or a CSV names can be found and fixed;
+        Close List (or Escape) goes back."""
         text = self.search_combo.currentText().strip()
+        roi_ids = query_service.parse_roi_search(text)
+        if roi_ids is not None:
+            self._search_rois(roi_ids)
+            return
         self.label_filter = text or None
         self.similarity_order = None
         self.similarity_reference = None
@@ -1331,6 +1340,45 @@ class MainWindow(QMainWindow):
         self.current_page = 0
         self.clear_search_button.setEnabled(bool(self.label_filter))
         self.load_page()
+
+    def _search_rois(self, roi_ids: list[int]) -> None:
+        """Open the typed ROI numbers as a list. The label search, Hide
+        verified/unverified and the confidence range would hide a box the
+        user asked for by number, so they're lifted (and say so)."""
+        found = {r[0] for r in self.conn.cursor().execute(
+            "SELECT roi_index FROM predictions WHERE roi_index IN (SELECT unnest(?::INTEGER[]))", [roi_ids]
+        ).fetchall()}
+        missing = [i for i in roi_ids if i not in found]
+        if not found:
+            QMessageBox.information(
+                self, "Search", f"No ROI {', '.join(f'#{i}' for i in roi_ids)} in this database (deleted?)."
+            )
+            return
+        lifted = []
+        if self.label_filter:
+            lifted.append(f"search '{self.label_filter}'")
+            self.label_filter = None
+            self.clear_search_button.setEnabled(False)
+        for name, box in (("Hide verified", self.hide_verified_box), ("Hide unverified", self.hide_unverified_box)):
+            if box.isChecked():
+                lifted.append(name)
+                box.blockSignals(True)
+                box.setChecked(False)
+                box.blockSignals(False)
+        self.hide_verified = self.hide_unverified = False
+        if self.min_confidence > 0 or self.max_confidence < 1:
+            lifted.append("confidence range")
+            self.confidence_slider.setValues(0, 100)  # its valuesChanged only updates the label
+            self.min_confidence, self.max_confidence = 0.0, 1.0
+        ids = [i for i in roi_ids if i in found]
+        # Said in the list's name, which the status line keeps showing (a
+        # status message of its own would be overwritten by the page load).
+        name = f"ROI #{ids[0]}" if len(ids) == 1 else f"{len(ids)} ROIs"
+        if missing:
+            name += f" (not in this database: {', '.join(f'#{i}' for i in missing)})"
+        if lifted:
+            name += f" ({', '.join(lifted)} turned off to show them)"
+        self._open_ids(ids, {}, name)
 
     def _on_clear_search(self) -> None:
         """Drop the search filter and go back to showing everything."""
@@ -2550,9 +2598,14 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # noqa: BLE001 -- shown to the user, who picked the file
             QMessageBox.warning(self, "Open List", f"Can't read {path}:\n{exc}")
             return
+        self._open_ids(ids, notes, Path(path).name)
+
+    def _open_ids(self, ids: list[int], notes: dict[int, str], name: str) -> None:
+        """Page just the boxes *ids*, in that order, as a list named *name*
+        (Open List, and ROI numbers typed into Search)."""
         if self._box_list is None:
             self._sort_before_list = self.sort_option
-        self._box_list, self._box_list_notes, self._box_list_name = ids, notes, Path(path).name
+        self._box_list, self._box_list_notes, self._box_list_name = ids, notes, name
         self.sort_dropdown.blockSignals(True)
         if self.sort_dropdown.findText(query_service.LIST_ORDER_OPTION) < 0:
             self.sort_dropdown.insertItem(0, query_service.LIST_ORDER_OPTION)

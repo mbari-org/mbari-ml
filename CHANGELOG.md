@@ -63,6 +63,12 @@ leaves the list, since an animal's actions reach boxes outside it). Right-click
 or Escape returns to the sort from before. For lists other tools write, such
 as a sweep for mislabelled verified boxes.
 
+**Search by ROI number.** Typing `354378`, `#354378` or several (`354378,
+12345`) into Search opens just those boxes, as a list, whatever their label --
+to find and fix a box an outlier report names. A label search, Hide
+verified/unverified or a confidence range would hide it, so they're turned off
+and the status line says so; numbers no longer in the database are named.
+
 **Brightness and contrast change lightness only.** They scaled B, G and R
 separately about mid-grey (128), which stretched the differences between
 channels too: contrast also raised saturation (~40% at 1.5x on ROV frames)

@@ -536,6 +536,10 @@ while preserving the human labels.
   **...with same label**) ranks just the listed boxes, every page of the list;
   **Find similar in whole database** reaches past it, and Clear Similarity
   Sort comes back to the list. Close List (or Escape) goes back to the sort you had before.
+- **Search by ROI number:** type `354378`, `#354378` or several (`354378, 12345`)
+  into Search to open just those boxes as a list, whatever their label or
+  verified state (a label search, Hide verified/unverified and the confidence
+  range are turned off so they show). Close List (or Escape) goes back.
 - **Sort by "Outliers in label"** goes label by label, the *least typical*
   ROIs of each first (furthest from the label's mean embedding). After a
   similarity search has shown you pages of look-alikes, this surfaces the

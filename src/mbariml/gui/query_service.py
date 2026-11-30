@@ -801,6 +801,18 @@ def compute_outlier_order(
 LIST_ORDER_OPTION = "List order"
 
 
+def parse_roi_search(text: str) -> list[int] | None:
+    """ROI numbers typed into review's search box -- ``354378``, ``#354378``
+    or several, ``354378, #12, 99`` -- in typed order, or None if *text* is
+    anything else (a label). Labels are names, never bare numbers, so the
+    two can't collide."""
+    import re
+
+    if not re.fullmatch(r"\s*#?\d+(?:[\s,;]+#?\d+)*\s*", text or ""):
+        return None
+    return list(dict.fromkeys(int(n) for n in re.findall(r"\d+", text)))
+
+
 def read_box_list(path: str) -> tuple[list[int], dict[int, str]]:
     """Box ids from a CSV, in file order, for review's Open List (and
     ``review --list``): a ``roi_index`` (or ``id``) column, plus an optional
