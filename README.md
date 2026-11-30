@@ -12,7 +12,7 @@ then out again as training data. Described in
 |---|---|---|
 | **Import** | `import yolo`, `import voc` | an existing labeled dataset into a database |
 | **Generate** | `infer images`, `infer video` | pixels + detections into a database |
-| **Enrich** | `embed`, `cluster`, `refine` | embeddings and grouping |
+| **Enrich** | `embed`, `cluster`, `refine`, `fixtures` | embeddings, grouping, animals for fixed cameras |
 | **Review** | `review`, `remap-labels` | human review and relabeling |
 | **Export** | `export {voc,yolo,id,html,stats}`, `query` | annotations, galleries, numbers |
 
@@ -104,9 +104,10 @@ All commands:
 | `mbariml import voc`   | Import | Import an existing Pascal VOC dataset (images + XML) (see below) |
 | `mbariml infer images` | Generate | Detect on a directory of images; crop ROIs into a database (see below) |
 | `mbariml infer video`  | Generate | Detect on video, by tracking or frame striding (see below) |
-| `mbariml embed`        | Enrich | Compute a DINOv3 embedding for every ROI |
+| `mbariml embed`        | Enrich | Compute a DINOv3 (default) or BioCLIP-2 embedding for every ROI |
 | `mbariml cluster`      | Enrich | Cluster embeddings with EVoC, name clusters, export review grids (see below) |
 | `mbariml refine`       | Enrich | Re-cluster one label's ROIs into finer sub-clusters |
+| `mbariml fixtures`     | Enrich | Link boxes frame to frame into animals, for review's "By animal" sort (fixed cameras) |
 | `mbariml review`       | Review | Interactive GUI for labeling/deleting/adding ROIs |
 | `mbariml remap-labels` | Review | Bulk-rename `new_label` values from a CSV |
 | `mbariml export voc`   | Export | Pascal VOC XML |
@@ -753,7 +754,7 @@ than assuming a migration path still exists.)
 Sorting by sharpness (ascending) then surfaces the blurriest ROIs first —
 useful for quickly finding and deleting unusable crops.
 
-### Embeddings (DINOv3)
+### Embeddings (DINOv3 and BioCLIP-2)
 
 `mbariml embed` uses DINOv3 (ViT-Large/16, `vit_large_patch16_dinov3.lvd1689m`
 general-purpose weights) — swapped in from DINOv2 for accuracy. Embeddings

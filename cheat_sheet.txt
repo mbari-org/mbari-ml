@@ -31,6 +31,7 @@ pipeline really is -- the five stages, as named in the paper:
     IMPORT   import {yolo,voc}                existing labeled dataset -> database
     GENERATE infer images | infer video       pixels + detections -> database
     ENRICH   embed | cluster | refine         embeddings and grouping
+             fixtures                         boxes -> animals (fixed camera)
     REVIEW   review | remap-labels            human review and relabeling
     EXPORT   export {voc,yolo,id,html,stats}  annotations, galleries, numbers
              query
@@ -256,6 +257,16 @@ embed
 
     mbariml embed /data/results/yolo_predictions.duckdb --force
 
+  BioCLIP-2, as well (its own column, bioclip_embedding, next to DINOv3's):
+
+    mbariml embed /data/results/yolo_predictions.duckdb --model bioclip2
+
+  Trained on the tree of life, it separates deep-sea taxa better (Coral
+  Observatory 20-NN vote: 0.622 macro accuracy vs DINOv3's 0.585). Review's
+  "Find similar" and "Outliers in label" use it whenever the database has it;
+  cluster and refine still use DINOv3, so run the default embed too. Crops
+  are resized to 224x224 whole, not centre-cropped. ~107 ROIs/s on an M3 Ultra.
+
 cluster
   Cluster embeddings with EVoC, tag each cluster with its dominant label, and
   write review grids to roi_grids/.
@@ -387,50 +398,94 @@ review (interactive GUI)
   --list (or the Open List... button) shows only the boxes a CSV names
   (roi_index column; a 'suggested' or 'note' column is printed on each tile).
 
+  Layout (like vars-gridview's, so moving between the two is easy):
+    Toolbar      Open List..., Previous Page, page number + Go, Next Page
+                 (also in the File / Go menus).
+    Above grid   Filter by label, Confidence range, Clear filters, a line
+                 saying what the range hides (Details... = per-class table);
+                 view row: Color-correct, Local contrast, Fix color fringes,
+                 Sharpen, Brightness, Contrast, Reset view; Tile size.
+    Under grid   page / shown / selected, and Verified / Unverified counts.
+    Right        + Add New ROI, + Add ROI with SAM3, Tighten Boxes (SAM3),
+                 Pick White, Auto White above the full image; below it the
+                 selected ROI's details (labels, verified, confidence, size,
+                 position, sharpness, track, embeddings...) and its image's
+                 (file, folder, size, detections, video/frame/time, model).
+                 Right-click a value to copy it.
+    Bottom       favourite-label chips (SAVE FAVORITE), QUIT, Zoom, Hide
+                 Verified / Hide Unverified, Sort by + SORT + Clear Similarity
+                 Sort, OPEN VIDEO, VERIFY / UNVERIFY, Class Label + LABEL,
+                 SELECT PAGE, CLEAR SELECTIONS, DELETE.
+  Splitters drag; window size, splitters, tile size, favourites and theme
+  (View > Theme: DarkStyle or Default) are kept between sessions.
+  Help > Review Tips summarises the mouse and keyboard controls.
+
   In the grid: click to select, Shift-click for a range, Ctrl/Cmd-click to
   add; drag a rectangle to select the tiles it touches, Cmd-drag to add more
   rectangles, drag starting on a selected tile to deselect; arrow keys
-  navigate/extend. Type a label into the relabel field (free
-  text, or pick from the dropdown of labels already in use) and press Enter,
-  or click Label, to apply it to the selection; the label stays in the field
-  for the next selection (Enter again), and typing replaces it. Right-click an ROI ->
-  "Delete..." deletes just that ROI, or "Delete selected..." the whole
-  selection if it's part of it (confirmed first, like the Delete key).
-  Confidence (two-handle slider, then Show) -- show only ROIs whose YOLO
-  confidence is in the range, ends included (e.g. 0.20-0.30). Arrow keys
-  move the last-clicked handle by 0.01, Page Up/Down by 0.10. View-only.
-  Search (type or pick a label, Enter) matches each ROI's new label, or its
-  original label if it has no new one -- a row renamed trash -> animal is
-  found by "animal" only. --label filters the same way.
-  Right-click an ROI -> "Find similar" to rank
-  EVERY ROI in the database by embedding similarity to it -- the whole
-  dataset, not the page you're on; the most similar rows are then pulled
-  onto page 1 from wherever they were. Needs `embed` to have run, and the
-  status bar says how much of the dataset was actually ranked ("all 8,412
-  matching ROIs", or "3,001 of 8,412 -- 5,411 not embedded yet" if `embed`
-  was interrupted or run with --limit, which is the one thing that can
-  narrow the search). "Find similar with same label" and the "New Label"
-  sort both use a tile's new label if it has one, else its original label --
-  so a never-renamed tile is matched/sorted under its original name.
-  Delete removes the selection (asks first -- permanent); Escape clears it.
-  Ctrl+A (Select Page) selects every tile shown, so Ctrl+A then V verifies a
-  page of look-alikes; sort "Outliers in label" shows each label's least
-  typical tiles first. Fixed camera: run `mbariml fixtures DB` once, then sort
-  "By animal (fixed camera)" -- one tile per animal; V verifies its boxes that
-  carry its label, a typed label sets all its boxes, right-click opens it,
-  Delete removes all its boxes (asks first, giving the count). A tile-size slider (down to 25%) and "Hide verified"/"Hide unverified" checkboxes (checking
-  one unchecks the other) control what's shown, and
-  Brightness/Contrast sliders below the tile-size slider stretch the
-  thumbnails across the whole grid -- faint animals against sediment are much
-  easier to pick out that way. "Color-correct display" removes the water's
-  colour cast from tiles and the full image, for shallow and deep-sea footage
-  alike (red rebuilt from green, white balance toward a slightly warm grey,
-  luminance-only contrast stretch; measured in memory, no cache file).
-  "Local contrast" adds CLAHE (off by default: more detail, more grain).
+  navigate/extend. Type a label into Class Label (free text, or pick from
+  the dropdown of labels already in use) and press Enter, or click LABEL, to
+  apply it to the selection; the label stays in the field for the next
+  selection (Enter again), and typing replaces it. A favourite chip labels
+  the selection in one click (right-click a chip to remove it). V verifies.
+  Right-click an ROI -> "Delete..." deletes just that ROI, or "Delete
+  selected..." the whole selection if it's part of it (confirmed first, like
+  the Delete key). Delete removes the selection (asks first -- permanent);
+  Escape clears it. SELECT PAGE (Ctrl+A) selects every tile shown, so
+  Ctrl+A then V verifies a page of look-alikes.
+
+  Confidence (two-handle slider, applied when you stop moving it) -- show
+  only ROIs whose YOLO confidence is in the range, ends included (e.g.
+  0.20-0.30). Arrow keys move the last-clicked handle by 0.01, Page Up/Down
+  by 0.10. View-only. Clear filters resets it and the label filter.
+  Filter by label (type or pick a label, Enter) matches each ROI's new
+  label, or its original label if it has no new one -- a row renamed trash
+  -> animal is found by "animal" only. --label filters the same way.
+  Search by ROI number: type 354378, #354378 or several (354378, 12345) into
+  Filter by label to open just those boxes as a list, whatever their label
+  or verified state; Close List (or Escape) goes back.
+
+  Right-click an ROI -> "Find similar" to rank EVERY ROI you're browsing
+  (the whole database, or the open list) by embedding similarity to it --
+  not the page you're on; the most similar rows are pulled onto page 1 from
+  wherever they were. Uses BioCLIP-2 embeddings when the database has them
+  (embed --model bioclip2), else DINOv3's. Needs `embed` to have run, and
+  the status bar says how much was actually ranked ("all 8,412 matching
+  ROIs", or "3,001 of 8,412 -- 5,411 not embedded yet" if `embed` was
+  interrupted or run with --limit). "Find similar with same label" and the
+  "New Label" sort both use a tile's new label if it has one, else its
+  original label. "Find similar in whole database" reaches past an open
+  list; Clear Similarity Sort comes back.
+
+  Sort by: New Label, Sharpness, Confidence (high-low / low-high), Outliers
+  in label (each label's least typical tiles first; needs `embed`), By
+  animal (fixed camera), and any stacks you've made. SORT stacks sort keys
+  as vars-gridview does: Add keys, drag them into order, Reverse any (or
+  double-click); each key breaks the ties of the ones above it -- New Label
+  then Sharpness shows each label's sharpest crops first. The stack is added
+  to Sort by under its name and works inside an open list.
+  Fixed camera: run `mbariml fixtures DB` once, then sort "By animal (fixed
+  camera)" -- one tile per animal; V verifies its boxes that carry its
+  label, a typed label sets all its boxes, right-click opens it, Delete
+  removes all its boxes (asks first, giving the count).
+
+  Tile size (down to 25%) and Hide Verified / Hide Unverified (checking one
+  unchecks the other) control what's shown. The view row -- all view-only,
+  stored ROIs are never modified, and they apply to the full image too:
+    Brightness/Contrast  stretch the thumbnails; lightness only, never colour.
+    Color-correct        removes the water's colour cast, shallow and deep
+                         (red rebuilt from green, white balance toward a
+                         slightly warm grey, luminance-only contrast stretch;
+                         measured in memory, no cache file).
+    Local contrast       adds CLAHE (off by default: more detail, more grain).
+    Fix color fringes    shifts red/blue back onto green where channels have
+                         pulled apart into rainbow edges.
+    Sharpen              adaptive unsharp mask on lightness at display size;
+                         backs off in noise. Can't undo motion blur.
+    Reset view           turns every one of them off.
   "Pick White", then click sand/a sponge/a target (never open water): every
   frame of that video (or folder) is balanced to make it neutral; "Auto
-  White" undoes it. Picks are saved in <database>_white.json. All are view-only (stored
-  ROIs are never modified); "Reset" puts brightness/contrast back to neutral.
+  White" undoes it. Picks are saved in <database>_white.json.
 
   Moved the project folder since import? Frames whose recorded path no
   longer exists are found under the database's folder (e.g. <db folder>/
@@ -444,7 +499,7 @@ review (interactive GUI)
   immediately; crop, sharpness and embedding regenerated); the selected box shows red, the rest pale
   blue-grey; right-click a box for "Delete".
 
-  "+ Add New ROI" (green, top of the controls panel) -- for a detection the
+  "+ Add New ROI" (green, above the image view) -- for a detection the
   model missed entirely. Click it, drag a box on the image, type a label, and
   keep going until you click it again or press Escape. While it's on,
   existing boxes hide their handles and can't be moved, so you can draw a
@@ -452,7 +507,8 @@ review (interactive GUI)
   Each box is saved the
   moment you label it (confidence 1.0, verified set -- a human drew it), and
   its embedding is computed in the background using the same DINOv3 model
-  `embed` uses, so it's immediately usable by similarity search/clustering.
+  `embed` uses (and BioCLIP-2's too, when the database has that column), so
+  it's immediately usable by similarity search/clustering.
 
   "+ Add ROI with SAM3" (next to it; optional, needs SAM3 set up, see
   below) -- click an object on the image (inside an existing box is fine);
@@ -466,18 +522,22 @@ review (interactive GUI)
   anything is written. Boxes SAM3 leaves about the same, or disagrees on, are
   left alone. Right-click a box -> "Tighten with SAM3" for just that one.
 
-  SAM3 setup, once (optional -- without it these two buttons are greyed out
-  and nothing else changes):
+  SAM3 setup, once (optional -- nothing else needs it). If review can't find
+  the model, the SAM3 buttons still work: they ask where sam3.pt is (so does
+  File > Locate SAM3 Model...), and review remembers it.
     pip install -e ".[sam3]"   Ultralytics' CLIP (not on PyPI)
     hf auth login              after requesting access at
                                huggingface.co/facebook/sam3 (gated)
     mbariml sam3 download      sam3.pt (~3.4 GB) into the Hugging Face cache
     mbariml review DB          finds it there by itself
   `mbariml sam3 check` says which model review will use, or what's missing.
-  Order looked in: --sam3-model, then $MBARIML_SAM3_MODEL, then the Hugging
-  Face cache -- so a sam3.pt you already have works without re-downloading.
+  Order looked in: --sam3-model, $MBARIML_SAM3_MODEL, $SAM3_MODEL (what the
+  stand-alone tightening script reads), the model review last loaded or was
+  pointed at, then the Hugging Face cache -- so a sam3.pt you already have
+  works without re-downloading. If it fails to load (out of memory, damaged
+  file), review says why and the next click tries again -- no restart.
 
-  "Open Video" (next to Delete) -- for ROIs that came from `infer video`.
+  "OPEN VIDEO" (bottom bar) -- for ROIs that came from `infer video`.
   Opens the SOURCE FOOTAGE at the exact moment this detection was made, using
   the row's video_path + frame_time_s. Tries IINA (macOS), then mpv, then VLC,
   then ffplay -- all four honor a start position -- falling back to your
@@ -702,21 +762,20 @@ middle of a batch run. Run them directly, any time.
 ==============================================================================
 FULL --help REFERENCE
 ==============================================================================
-Captured verbatim against v0.28.0 (infer images/video: v0.32.0). Run `mbariml <command> --help`
+Captured verbatim against v0.32.0 (2026-11-30). Run `mbariml <command> --help`
 yourself any time to get the current, authoritative version of any of this.
 
 mbariml --help
 
-                                                                                                    
- Usage: mbariml [OPTIONS] COMMAND [ARGS]...                                                         
-                                                                                                    
- mbariml: detection -> embedding -> clustering -> curation pipeline for imagery and video.          
-                                                                                                    
+ Usage: mbariml [OPTIONS] COMMAND [ARGS]...
+
+ mbariml: detection -> embedding -> clustering -> curation pipeline for imagery and video.
+
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --install-completion          Install completion for the current shell.                          │
-│ --show-completion             Show completion for the current shell, to copy it or customize the │
-│                               installation.                                                      │
-│ --help                        Show this message and exit.                                        │
+│ --install-completion        <bool>  Install completion for the current shell.                    │
+│ --show-completion           <bool>  Show completion for the current shell, to copy it or         │
+│                                     customize the installation.                                  │
+│ --help                      <bool>  Show this message and exit.                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
 │ embed         Generate embeddings for ROIs stored as blobs in the database and update the        │
@@ -724,6 +783,7 @@ mbariml --help
 │ cluster       Cluster ROI embeddings with EVoC and export review grids.                          │
 │ refine        Cluster embeddings for a specific label into finer sub-clusters and generate ROI   │
 │               grids.                                                                             │
+│ fixtures      Link boxes frame to frame by position into animals, for review's "By animal" sort. │
 │ remap-labels  Update the new_label column in the database using OLD_LABEL,NEW_LABEL pairs from   │
 │               CHANGES_FILE.                                                                      │
 │ query         Run SQL against DB_PATH and print the result as a table.                           │
@@ -737,16 +797,14 @@ mbariml --help
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
-
 mbariml import --help
 
-                                                                                                    
- Usage: mbariml import [OPTIONS] COMMAND [ARGS]...                                                  
-                                                                                                    
- Import an existing labeled dataset (YOLO or Pascal VOC) into a curation database.                  
-                                                                                                    
+ Usage: mbariml import [OPTIONS] COMMAND [ARGS]...
+
+ Import an existing labeled dataset (YOLO or Pascal VOC) into a curation database.
+
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --help        <bool>  Show this message and exit.                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
 │ yolo  Import a YOLO dataset's images and labels into OUTPUT_DIR/yolo_predictions.duckdb.         │
@@ -755,20 +813,18 @@ mbariml import --help
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
-
 mbariml import yolo --help
 
-                                                                                                    
- Usage: mbariml import yolo [OPTIONS] {images_dir} {labels_dir} {names_file}                        
-                            {output_dir}                                                            
-                                                                                                    
- Import a YOLO dataset's images and labels into OUTPUT_DIR/yolo_predictions.duckdb.                 
-                                                                                                    
- Every box becomes an ordinary localization with its ROI crop stored, so                            
- review, embed, cluster and every export work on it exactly as on                                   
- detector output. Images with an empty label file (YOLO's background                                
- images) have nothing to store and are counted, not imported.                                       
-                                                                                                    
+ Usage: mbariml import yolo [OPTIONS] {images_dir} {labels_dir} {names_file}
+                            {output_dir}
+
+ Import a YOLO dataset's images and labels into OUTPUT_DIR/yolo_predictions.duckdb.
+
+ Every box becomes an ordinary localization with its ROI crop stored, so
+ review, embed, cluster and every export work on it exactly as on
+ detector output. Images with an empty label file (YOLO's background
+ images) have nothing to store and are counted, not imported.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    images_dir      <str>  Directory of images (searched recursively). [required]               │
 │ *    labels_dir      <str>  Directory of YOLO label .txt files, one per image (searched          │
@@ -782,33 +838,31 @@ mbariml import yolo --help
 │                             [required]                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --verified         --unverified                 Mark imported boxes verified (human-labeled      │
-│                                                 ground truth -- what exports select) or          │
-│                                                 unverified (e.g. another model's predictions, to │
-│                                                 review first).                                   │
-│                                                 [default: verified]                              │
-│ --skip-existing    --no-skip-existing           Skip images already in the database, so          │
-│                                                 re-running an import doesn't duplicate its       │
-│                                                 boxes.                                           │
-│                                                 [default: skip-existing]                         │
-│ --limit                                  <int>  Import only the first N label files (for a quick │
-│                                                 test run).                                       │
-│ --help                                          Show this message and exit.                      │
+│ --verified         --unverified          <bool>  Mark imported boxes verified (human-labeled     │
+│                                                  ground truth -- what exports select) or         │
+│                                                  unverified (e.g. another model's predictions,   │
+│                                                  to review first).                               │
+│                                                  [default: verified]                             │
+│ --skip-existing    --no-skip-existing    <bool>  Skip images already in the database, so         │
+│                                                  re-running an import doesn't duplicate its      │
+│                                                  boxes.                                          │
+│                                                  [default: skip-existing]                        │
+│ --limit                                  <int>   Import only the first N label files (for a      │
+│                                                  quick test run).                                │
+│ --help                                   <bool>  Show this message and exit.                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml import voc --help
 
-                                                                                                    
- Usage: mbariml import voc [OPTIONS] {images_dir} {xml_dir} {output_dir}                            
-                                                                                                    
- Import a Pascal VOC dataset's images and XML annotations into OUTPUT_DIR/yolo_predictions.duckdb.  
-                                                                                                    
- Every box becomes an ordinary localization with its ROI crop stored, so                            
- review, embed, cluster and every export work on it exactly as on                                   
- detector output.                                                                                   
-                                                                                                    
+ Usage: mbariml import voc [OPTIONS] {images_dir} {xml_dir} {output_dir}
+
+ Import a Pascal VOC dataset's images and XML annotations into OUTPUT_DIR/yolo_predictions.duckdb.
+
+ Every box becomes an ordinary localization with its ROI crop stored, so
+ review, embed, cluster and every export work on it exactly as on
+ detector output.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    images_dir      <str>  Directory of images (searched recursively). [required]               │
 │ *    xml_dir         <str>  Directory of Pascal VOC .xml files, one per image (searched          │
@@ -819,31 +873,29 @@ mbariml import voc --help
 │                             [required]                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --verified         --unverified                 Mark imported boxes verified (human-labeled      │
-│                                                 ground truth -- what exports select) or          │
-│                                                 unverified (e.g. another model's predictions, to │
-│                                                 review first).                                   │
-│                                                 [default: verified]                              │
-│ --skip-existing    --no-skip-existing           Skip images already in the database, so          │
-│                                                 re-running an import doesn't duplicate its       │
-│                                                 boxes.                                           │
-│                                                 [default: skip-existing]                         │
-│ --limit                                  <int>  Import only the first N XML files (for a quick   │
-│                                                 test run).                                       │
-│ --help                                          Show this message and exit.                      │
+│ --verified         --unverified          <bool>  Mark imported boxes verified (human-labeled     │
+│                                                  ground truth -- what exports select) or         │
+│                                                  unverified (e.g. another model's predictions,   │
+│                                                  to review first).                               │
+│                                                  [default: verified]                             │
+│ --skip-existing    --no-skip-existing    <bool>  Skip images already in the database, so         │
+│                                                  re-running an import doesn't duplicate its      │
+│                                                  boxes.                                          │
+│                                                  [default: skip-existing]                        │
+│ --limit                                  <int>   Import only the first N XML files (for a quick  │
+│                                                  test run).                                      │
+│ --help                                   <bool>  Show this message and exit.                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml infer --help
 
-                                                                                                    
- Usage: mbariml infer [OPTIONS] COMMAND [ARGS]...                                                   
-                                                                                                    
- Run a model over imagery or video, storing detections + ROI crops in a database.                   
-                                                                                                    
+ Usage: mbariml infer [OPTIONS] COMMAND [ARGS]...
+
+ Run a model over imagery or video, storing detections + ROI crops in a database.
+
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --help        <bool>  Show this message and exit.                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
 │ images  Run YOLO over every image under INPUT_DIR and store detections (with ROI                 │
@@ -853,14 +905,13 @@ mbariml infer --help
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
-
 mbariml infer images --help
-                                                                                                    
- Usage: mbariml infer images [OPTIONS] {model_path} {input_dir} {output_dir}                        
-                                                                                                    
- Run YOLO over every image under INPUT_DIR and store detections (with ROI crops, ready for          
- review/clustering/export) in OUTPUT_DIR/yolo_predictions.duckdb.                                   
-                                                                                                    
+
+ Usage: mbariml infer images [OPTIONS] {model_path} {input_dir} {output_dir}
+
+ Run YOLO over every image under INPUT_DIR and store detections (with ROI crops, ready for
+ review/clustering/export) in OUTPUT_DIR/yolo_predictions.duckdb.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    model_path      <str>  Path to a YOLO .pt model, or a stock Ultralytics model name.         │
 │                             [required]                                                           │
@@ -879,7 +930,7 @@ mbariml infer images --help
 │                                                     [default: curate]                            │
 │ --limit                                    <int>    Limit the number of images processed (for a  │
 │                                                     quick test run).                             │
-│ --random            --no-random                     With --limit, take a seeded random sample    │
+│ --random            --no-random            <bool>   With --limit, take a seeded random sample    │
 │                                                     spread across input_dir instead of the first │
 │                                                     N in sorted order. Useful for right-sizing a │
 │                                                     real run (e.g. --limit 1000 out of 9000+     │
@@ -900,22 +951,21 @@ mbariml infer images --help
 │ --device                                   <str>    Device to run on: 'auto', 'mps', 'cuda', or  │
 │                                                     'cpu'.                                       │
 │                                                     [default: auto]                              │
-│ --save-annotated    --no-save-annotated             Also write annotated copies of each image.   │
-│ --export-csv        --no-export-csv                 Also export a taxa-by-image count matrix to  │
+│ --save-annotated    --no-save-annotated    <bool>   Also write annotated copies of each image.   │
+│ --export-csv        --no-export-csv        <bool>   Also export a taxa-by-image count matrix to  │
 │                                                     predictions.csv.                             │
 │                                                     [default: no-export-csv]                     │
-│ --help                                              Show this message and exit.                  │
+│ --help                                     <bool>   Show this message and exit.                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
-
 mbariml infer video --help
-                                                                                                    
- Usage: mbariml infer video [OPTIONS] {model_path} {input_path} {output_dir}                        
-                                                                                                    
- Run YOLO over video and store detections (with ROI crops and extracted frames) in                  
- OUTPUT_DIR/yolo_predictions.duckdb.                                                                
-                                                                                                    
+
+ Usage: mbariml infer video [OPTIONS] {model_path} {input_path} {output_dir}
+
+ Run YOLO over video and store detections (with ROI crops and extracted frames) in
+ OUTPUT_DIR/yolo_predictions.duckdb.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    model_path      <str>  Path to a YOLO .pt model, or a stock Ultralytics model name.         │
 │                             [required]                                                           │
@@ -971,60 +1021,61 @@ mbariml infer video --help
 │ --imgsz                   <int>    Inference image size.                                         │
 │ --device                  <str>    Device to run on: 'auto', 'mps', 'cuda', or 'cpu'.            │
 │                                    [default: auto]                                               │
-│ --help                             Show this message and exit.                                   │
+│ --help                    <bool>   Show this message and exit.                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml embed --help
 
-                                                                                                    
- Usage: mbariml embed [OPTIONS] {db_path}                                                           
-                                                                                                    
- Generate embeddings for ROIs stored as blobs in the database and update the database.              
-                                                                                                    
+ Usage: mbariml embed [OPTIONS] {db_path}
+
+ Generate embeddings for ROIs stored as blobs in the database and update the database.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    db_path      <str>  Path to the DuckDB database. [required]                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --limit                           <int>  Limit the number of ROIs processed, for testing.        │
-│ --batch-size                      <int>  Number of ROIs embedded per forward pass. Bigger is     │
-│                                          faster on a GPU/MPS up to a point; shrink it if you hit │
-│                                          an out-of-memory error.                                 │
-│                                          [default: 32]                                           │
-│ --decode-workers                  <int>  Threads used to decode/preprocess ROIs in parallel      │
-│                                          (CPU-bound work, independent of the GPU forward pass).  │
-│                                          0 (default) auto-picks min(16, cpu_count).              │
-│                                          [default: 0]                                            │
-│ --flush-size                      <int>  Apply this many newly-computed embeddings to the        │
-│                                          database per bulk UPDATE. Larger means fewer, bigger    │
-│                                          writes (much faster on DuckDB); smaller means less work │
-│                                          lost if the run is interrupted between flushes.         │
-│                                          [default: 2000]                                         │
-│ --force             --no-force           Recompute embeddings even for ROIs that already have    │
-│                                          one. Required after changing EMBEDDING_MODEL_NAME --    │
-│                                          never mix embeddings from two different models in one   │
-│                                          database.                                               │
-│                                          [default: no-force]                                     │
-│ --help                                   Show this message and exit.                             │
+│ --limit                           <int>   Limit the number of ROIs processed, for testing.       │
+│ --batch-size                      <int>   Number of ROIs embedded per forward pass. Bigger is    │
+│                                           faster on a GPU/MPS up to a point; shrink it if you    │
+│                                           hit an out-of-memory error.                            │
+│                                           [default: 32]                                          │
+│ --decode-workers                  <int>   Threads used to decode/preprocess ROIs in parallel     │
+│                                           (CPU-bound work, independent of the GPU forward pass). │
+│                                           0 (default) auto-picks min(16, cpu_count).             │
+│                                           [default: 0]                                           │
+│ --flush-size                      <int>   Apply this many newly-computed embeddings to the       │
+│                                           database per bulk UPDATE. Larger means fewer, bigger   │
+│                                           writes (much faster on DuckDB); smaller means less     │
+│                                           work lost if the run is interrupted between flushes.   │
+│                                           [default: 2000]                                        │
+│ --force             --no-force    <bool>  Recompute embeddings even for ROIs that already have   │
+│                                           one. Required after changing EMBEDDING_MODEL_NAME --   │
+│                                           never mix embeddings from two different models in one  │
+│                                           database.                                              │
+│                                           [default: no-force]                                    │
+│ --model                           <str>   dinov3 (the 'embedding' column; clustering and refine  │
+│                                           use it) or bioclip2 (the 'bioclip_embedding' column;   │
+│                                           review's similarity search and outlier sort use it     │
+│                                           when present).                                         │
+│                                           [default: dinov3]                                      │
+│ --help                            <bool>  Show this message and exit.                            │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml cluster --help
 
-                                                                                                    
- Usage: mbariml cluster [OPTIONS] {db_path}                                                         
-                                                                                                    
- Cluster ROI embeddings with EVoC and export review grids.                                          
-                                                                                                    
+ Usage: mbariml cluster [OPTIONS] {db_path}
+
+ Cluster ROI embeddings with EVoC and export review grids.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    db_path      <str>  Path to the DuckDB database. [required]                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
 │ --limit                                <int>    Only read this many embedded rows for clustering │
 │                                                 (does not delete data).                          │
-│ --off                      --no-off             Disable grouping ROI grids by dominant cluster   │
+│ --off                      --no-off    <bool>   Disable grouping ROI grids by dominant cluster   │
 │                                                 label (use raw evoc_clust instead).              │
 │                                                 [default: no-off]                                │
 │ --approx-n-clusters                    <int>    Target number of clusters EVoC aims for. If your │
@@ -1083,18 +1134,16 @@ mbariml cluster --help
 │                                                 embedded row either way, verified rows included, │
 │                                                 so work on a copy if the current labels matter.  │
 │                                                 [default: original]                              │
-│ --help                                          Show this message and exit.                      │
+│ --help                                 <bool>   Show this message and exit.                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml refine --help
 
-                                                                                                    
- Usage: mbariml refine [OPTIONS] {db_path} {output_dir}                                             
-                                                                                                    
- Cluster embeddings for a specific label into finer sub-clusters and generate ROI grids.            
-                                                                                                    
+ Usage: mbariml refine [OPTIONS] {db_path} {output_dir}
+
+ Cluster embeddings for a specific label into finer sub-clusters and generate ROI grids.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    db_path         <str>  Path to the DuckDB database. [required]                              │
 │ *    output_dir      <str>  Directory to write filtered_roi_grids/ into. [required]              │
@@ -1127,59 +1176,94 @@ mbariml refine --help
 │ --seed                         <int>    Random seed for EVoC (its random_state). Set this while  │
 │                                         iterating on the other options above so changes are      │
 │                                         comparable.                                              │
-│ --help                                  Show this message and exit.                              │
+│ --help                         <bool>   Show this message and exit.                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml review --help
 
-                                                                                                    
- Usage: mbariml review [OPTIONS] {database_path}                                                    
-                                                                                                    
- Launch the interactive ROI review/labeling GUI.                                                    
-                                                                                                    
+ Usage: mbariml review [OPTIONS] {database_path}
+
+ Launch the interactive ROI review/labeling GUI.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    database_path      <str>  Path to the DuckDB database. [required]                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --label             <str>  Filter ROIs by label                                                  │
-│ --page-size         <int>  Number of ROIs to show per page. [default: 500]                       │
-│ --sam3-model        <str>  Path to SAM3 weights (sam3.pt) to enable 'Add ROI with SAM3' and      │
-│                            'Tighten Boxes'. Optional; defaults to $MBARIML_SAM3_MODEL, else the  │
-│                            copy `mbariml sam3 download` fetched. Also needs Ultralytics' CLIP:   │
-│                            pip install -e ".[sam3]". `mbariml sam3 check` says what's missing.   │
-│ --help                     Show this message and exit.                                           │
+│ --label             <str>   Filter ROIs by label                                                 │
+│ --page-size         <int>   Number of ROIs to show per page. [default: 500]                      │
+│ --sam3-model        <str>   Path to SAM3 weights (sam3.pt) to enable 'Add ROI with SAM3' and     │
+│                             'Tighten Boxes'. Optional; defaults to $MBARIML_SAM3_MODEL, else the │
+│                             copy `mbariml sam3 download` fetched. Also needs Ultralytics' CLIP:  │
+│                             pip install -e ".[sam3]". `mbariml sam3 check` says what's missing.  │
+│ --list              <str>   Open with the boxes listed in this CSV (roi_index column; a          │
+│                             'suggested' or 'note' column is shown on each tile). Same as the     │
+│                             Open List... button.                                                 │
+│ --help              <bool>  Show this message and exit.                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
+
+mbariml fixtures --help
+
+ Usage: mbariml fixtures [OPTIONS] {db_path}
+
+ Link boxes frame to frame by position into animals, for review's "By animal" sort.
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│ *    db_path      <str>  Path to the DuckDB database (one fixed camera). [required]              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --iou                     <float>  Overlap with a fixture's reference box needed to join it.     │
+│                                    [default: 0.5]                                                │
+│ --min-frames              <int>    Keep fixtures seen in at least this many frames; the rest are │
+│                                    passers-by.                                                   │
+│                                    [default: 20]                                                 │
+│ --retire                  <int>    Frames a fixture may go unseen (at least; long-lived ones get │
+│                                    2 x their age).                                               │
+│                                    [default: 24]                                                 │
+│ --alpha                   <float>  Weight of each new match in the fixture's moving reference    │
+│                                    box.                                                          │
+│                                    [default: 0.3]                                                │
+│ --min-typicality          <float>  Boxes less like their fixture than this (cosine to its mean   │
+│                                    embedding) are something else in that spot, e.g. a crab on a  │
+│                                    sponge, and are left for box-by-box review.                   │
+│                                    [default: 0.5]                                                │
+│ --merge-similarity        <float>  Pieces of one animal that linking left apart (same spot,      │
+│                                    never in the same frame) are joined when their mean           │
+│                                    embeddings are at least this similar.                         │
+│                                    [default: 0.9]                                                │
+│ --split-similarity        <float>  A group of boxes labelled differently from the rest of their  │
+│                                    fixture is split off unless its mean embedding is at least    │
+│                                    this similar to the rest's (then it's one animal under two    │
+│                                    names).                                                       │
+│                                    [default: 0.9]                                                │
+│ --help                    <bool>   Show this message and exit.                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
 mbariml remap-labels --help
 
-                                                                                                    
- Usage: mbariml remap-labels [OPTIONS] {db_path} {changes_file}                                     
-                                                                                                    
- Update the new_label column in the database using OLD_LABEL,NEW_LABEL pairs from CHANGES_FILE.     
-                                                                                                    
+ Usage: mbariml remap-labels [OPTIONS] {db_path} {changes_file}
+
+ Update the new_label column in the database using OLD_LABEL,NEW_LABEL pairs from CHANGES_FILE.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    db_path           <str>  Path to the DuckDB database. [required]                            │
 │ *    changes_file      <str>  CSV file of 'old_label,new_label' rows. [required]                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --help        <bool>  Show this message and exit.                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml export --help
 
-                                                                                                    
- Usage: mbariml export [OPTIONS] COMMAND [ARGS]...                                                  
-                                                                                                    
- Export curated labels to a downstream annotation format, an HTML gallery, or summary stats.        
-                                                                                                    
+ Usage: mbariml export [OPTIONS] COMMAND [ARGS]...
+
+ Export curated labels to a downstream annotation format, an HTML gallery, or summary stats.
+
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --help        <bool>  Show this message and exit.                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
 │ voc    Export curated labels to Pascal VOC XML files, plus a list of the distinct new labels     │
@@ -1192,20 +1276,18 @@ mbariml export --help
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
-
 mbariml export voc --help
 
-                                                                                                    
- Usage: mbariml export voc [OPTIONS] {db_path} {output_dir}                                         
-                                                                                                    
- Export curated labels to Pascal VOC XML files, plus a list of the distinct new labels used.        
-                                                                                                    
- Images are located via the path recorded at detection time -- no                                   
- separate image directory argument needed (removed in v0.3.0; it was a                              
- source of the image-name-collision bug described above). Also writes                               
- image_manifest.csv and copy_images.py (see mbariml.export_common) so the                           
- matching source images can be pulled down later, e.g. to Desktop.                                  
-                                                                                                    
+ Usage: mbariml export voc [OPTIONS] {db_path} {output_dir}
+
+ Export curated labels to Pascal VOC XML files, plus a list of the distinct new labels used.
+
+ Images are located via the path recorded at detection time -- no
+ separate image directory argument needed (removed in v0.3.0; it was a
+ source of the image-name-collision bug described above). Also writes
+ image_manifest.csv and copy_images.py (see mbariml.export_common) so the
+ matching source images can be pulled down later, e.g. to Desktop.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    db_path         <str>  Path to the DuckDB database. [required]                              │
 │ *    output_dir      <str>  Directory to write pascal_voc/, new_names.txt, and the image         │
@@ -1213,34 +1295,32 @@ mbariml export voc --help
 │                             [required]                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --help        <bool>  Show this message and exit.                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml export yolo --help
 
-                                                                                                    
- Usage: mbariml export yolo [OPTIONS] {db_path} {output_dir}                                        
-                                                                                                    
- Export curated labels to YOLO-format label files, plus a names file.                               
-                                                                                                    
- Images are located via the path recorded at detection time -- no                                   
- separate image_dir argument needed (same convention as `export voc`).                              
-                                                                                                    
- Writes a complete, trainable dataset skeleton: labels/, names.txt,                                 
- train/val/test.txt (relative `./images/...` paths), the Ultralytics                                
- dataset YAML, plus image_manifest.csv and copy_images.py to fetch the                              
- matching images:                                                                                   
-                                                                                                    
-     mbariml export yolo predictions.duckdb dataset/                                                
-     python3 dataset/copy_images.py --dest dataset/images                                           
-                                                                                                    
- The YAML's `nc`/`names` come from the same list that assigned the class                            
- indices in labels/, so they cannot disagree. Its split paths are                                   
- relative to the YAML itself, so naming it at training time is all that                             
- is needed wherever the dataset is mounted.                                                         
-                                                                                                    
+ Usage: mbariml export yolo [OPTIONS] {db_path} {output_dir}
+
+ Export curated labels to YOLO-format label files, plus a names file.
+
+ Images are located via the path recorded at detection time -- no
+ separate image_dir argument needed (same convention as `export voc`).
+
+ Writes a complete, trainable dataset skeleton: labels/, names.txt,
+ train/val/test.txt (relative `./images/...` paths), the Ultralytics
+ dataset YAML, plus image_manifest.csv and copy_images.py to fetch the
+ matching images:
+
+     mbariml export yolo predictions.duckdb dataset/
+     python3 dataset/copy_images.py --dest dataset/images
+
+ The YAML's `nc`/`names` come from the same list that assigned the class
+ indices in labels/, so they cannot disagree. Its split paths are
+ relative to the YAML itself, so naming it at training time is all that
+ is needed wherever the dataset is mounted.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    db_path         <str>  Path to the DuckDB database. [required]                              │
 │ *    output_dir      <str>  Directory to write labels/, names.txt, train/val/test.txt, and the   │
@@ -1248,162 +1328,154 @@ mbariml export yolo --help
 │                             [required]                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --splits                --no-splits               Also write train.txt/val.txt/test.txt image    │
-│                                                   lists.                                         │
-│                                                   [default: splits]                              │
-│ --split-ratios                             <str>  Train/val/test percentages, e.g. '85 10 5'.    │
-│                                                   Must sum to 100.                               │
-│                                                   [default: 85 10 5]                             │
-│ --split-seed                               <int>  Seed for the split shuffle. The same database  │
-│                                                   + ratios + seed always produce the same split, │
-│                                                   so re-exporting after relabelling doesn't      │
-│                                                   reshuffle what was held out.                   │
-│                                                   [default: 42]                                  │
-│ --test-images-file                         <str>  Optional file of image filenames (one per      │
-│                                                   line) to force into the test split -- e.g. a   │
-│                                                   fixed benchmark set you want held out of       │
-│                                                   training across every export.                  │
-│ --yaml                  --no-yaml                 Also write the Ultralytics dataset YAML        │
-│                                                   (train/val/test paths, nc, names). Requires    │
-│                                                   --splits, since it points at the split files.  │
-│                                                   [default: yaml]                                │
-│ --yaml-name                                <str>  Filename for the dataset YAML. Defaults to     │
-│                                                   '<output_dir name>.yaml'.                      │
-│ --include-unverified    --verified-only           Also export localizations nobody has verified  │
-│                                                   yet (raw detector output, still excluding      │
-│                                                   'noise') -- e.g. to bootstrap a dataset from   │
-│                                                   model predictions. Off by default: a training  │
-│                                                   set should hold only reviewed boxes.           │
-│                                                   [default: verified-only]                       │
-│ --names-file                               <str>  An existing dataset's names.txt or dataset     │
-│                                                   .yaml whose class order to keep, so this       │
-│                                                   export can be blended into it. Every name      │
-│                                                   keeps its index (even ones this export doesn't │
-│                                                   use); labels it doesn't list are appended at   │
-│                                                   the end, with a warning.                       │
-│ --conf                                     <str>  Minimum detection confidence: 'all', a         │
-│                                                   percentage (50, 70) or a fraction (0.5). An    │
-│                                                   image is exported only if EVERY box it would   │
-│                                                   export meets it -- one box below drops the     │
-│                                                   whole image, so no object is left in it        │
-│                                                   unlabeled. Verified boxes count as 100%, so    │
-│                                                   this only filters unverified ones: use it with │
-│                                                   --include-unverified.                          │
-│                                                   [default: all]                                 │
-│ --help                                            Show this message and exit.                    │
+│ --splits                --no-splits        <bool>  Also write train.txt/val.txt/test.txt image   │
+│                                                    lists.                                        │
+│                                                    [default: splits]                             │
+│ --split-ratios                             <str>   Train/val/test percentages, e.g. '85 10 5'.   │
+│                                                    Must sum to 100.                              │
+│                                                    [default: 85 10 5]                            │
+│ --split-seed                               <int>   Seed for the split shuffle. The same database │
+│                                                    + ratios + seed always produce the same       │
+│                                                    split, so re-exporting after relabelling      │
+│                                                    doesn't reshuffle what was held out.          │
+│                                                    [default: 42]                                 │
+│ --test-images-file                         <str>   Optional file of image filenames (one per     │
+│                                                    line) to force into the test split -- e.g. a  │
+│                                                    fixed benchmark set you want held out of      │
+│                                                    training across every export.                 │
+│ --yaml                  --no-yaml          <bool>  Also write the Ultralytics dataset YAML       │
+│                                                    (train/val/test paths, nc, names). Requires   │
+│                                                    --splits, since it points at the split files. │
+│                                                    [default: yaml]                               │
+│ --yaml-name                                <str>   Filename for the dataset YAML. Defaults to    │
+│                                                    '<output_dir name>.yaml'.                     │
+│ --include-unverified    --verified-only    <bool>  Also export localizations nobody has verified │
+│                                                    yet (raw detector output, still excluding     │
+│                                                    'noise') -- e.g. to bootstrap a dataset from  │
+│                                                    model predictions. Off by default: a training │
+│                                                    set should hold only reviewed boxes.          │
+│                                                    [default: verified-only]                      │
+│ --names-file                               <str>   An existing dataset's names.txt or dataset    │
+│                                                    .yaml whose class order to keep, so this      │
+│                                                    export can be blended into it. Every name     │
+│                                                    keeps its index (even ones this export        │
+│                                                    doesn't use); labels it doesn't list are      │
+│                                                    appended at the end, with a warning.          │
+│ --conf                                     <str>   Minimum detection confidence: 'all', a        │
+│                                                    percentage (50, 70) or a fraction (0.5). An   │
+│                                                    image is exported only if EVERY box it would  │
+│                                                    export meets it -- one box below drops the    │
+│                                                    whole image, so no object is left in it       │
+│                                                    unlabeled. Verified boxes count as 100%, so   │
+│                                                    this only filters unverified ones: use it     │
+│                                                    with --include-unverified.                    │
+│                                                    [default: all]                                │
+│ --help                                     <bool>  Show this message and exit.                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml export id --help
 
-                                                                                                    
- Usage: mbariml export id [OPTIONS] {db_path}                                                       
-                                                                                                    
- Write a *.id sidecar file for each source image with at least one curated identification.          
-                                                                                                    
- Writes each file next to its own source image by default. Pass                                     
- --output-dir to collect them all in one directory instead -- e.g. when                             
- the survey volume is read-only, or when the sidecars are being handed                              
- off somewhere without the imagery.                                                                 
-                                                                                                    
+ Usage: mbariml export id [OPTIONS] {db_path}
+
+ Write a *.id sidecar file for each source image with at least one curated identification.
+
+ Writes each file next to its own source image by default. Pass
+ --output-dir to collect them all in one directory instead -- e.g. when
+ the survey volume is read-only, or when the sidecars are being handed
+ off somewhere without the imagery.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    db_path      <str>  Path to the DuckDB database. [required]                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output-dir                               <str>  Write the .id files into this directory        │
-│                                                   instead of next to each source image. Each is  │
-│                                                   named after its source image; a <parent_dir>_  │
-│                                                   prefix is added only where two images would    │
-│                                                   otherwise collide. Default (unset) writes each │
-│                                                   sidecar beside its own image.                  │
-│ --include-unverified    --verified-only           Also write identifications nobody has verified │
-│                                                   yet, named with the raw detector label. Off by │
-│                                                   default, so the sidecars match what `export    │
-│                                                   yolo`/`voc` write; turn it on to emit          │
-│                                                   everything the detector found.                 │
-│                                                   [default: verified-only]                       │
-│ --model                                    <str>  Model identifier to record in each file's      │
-│                                                   header. Defaults to what `mbariml detect`      │
-│                                                   recorded for this database, or 'unknown' if    │
-│                                                   that's not available.                          │
-│ --help                                            Show this message and exit.                    │
+│ --output-dir                               <str>   Write the .id files into this directory       │
+│                                                    instead of next to each source image. Each is │
+│                                                    named after its source image; a <parent_dir>_ │
+│                                                    prefix is added only where two images would   │
+│                                                    otherwise collide. Default (unset) writes     │
+│                                                    each sidecar beside its own image.            │
+│ --include-unverified    --verified-only    <bool>  Also write identifications nobody has         │
+│                                                    verified yet, named with the raw detector     │
+│                                                    label. Off by default, so the sidecars match  │
+│                                                    what `export yolo`/`voc` write; turn it on to │
+│                                                    emit everything the detector found.           │
+│                                                    [default: verified-only]                      │
+│ --model                                    <str>   Model identifier to record in each file's     │
+│                                                    header. Defaults to what `mbariml detect`     │
+│                                                    recorded for this database, or 'unknown' if   │
+│                                                    that's not available.                         │
+│ --help                                     <bool>  Show this message and exit.                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml export html --help
 
-                                                                                                    
- Usage: mbariml export html [OPTIONS] {db_path} {output_dir}                                        
-                                                                                                    
- Generate a paginated HTML gallery of images and their labeled crops.                               
-                                                                                                    
- Images are located via the path recorded at detection time -- no                                   
- separate image directory argument needed (removed in v0.3.0; it was a                              
- source of the image-name-collision bug described above).                                           
-                                                                                                    
+ Usage: mbariml export html [OPTIONS] {db_path} {output_dir}
+
+ Generate a paginated HTML gallery of images and their labeled crops.
+
+ Images are located via the path recorded at detection time -- no
+ separate image directory argument needed (removed in v0.3.0; it was a
+ source of the image-name-collision bug described above).
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    db_path         <str>  Path to the DuckDB database. [required]                              │
 │ *    output_dir      <str>  Directory to save the generated HTML files. [required]               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --items-per-page                           <int>  Number of items per HTML page. [default: 250]  │
-│ --include-unverified    --verified-only           Also show localizations nobody has verified    │
-│                                                   yet. Off by default, so the gallery matches    │
-│                                                   what `export yolo`/`voc`/`id` write; turn it   │
-│                                                   on to browse raw detector output before        │
-│                                                   review.                                        │
-│                                                   [default: verified-only]                       │
-│ --help                                            Show this message and exit.                    │
+│ --items-per-page                           <int>   Number of items per HTML page. [default: 250] │
+│ --include-unverified    --verified-only    <bool>  Also show localizations nobody has verified   │
+│                                                    yet. Off by default, so the gallery matches   │
+│                                                    what `export yolo`/`voc`/`id` write; turn it  │
+│                                                    on to browse raw detector output before       │
+│                                                    review.                                       │
+│                                                    [default: verified-only]                      │
+│ --help                                     <bool>  Show this message and exit.                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml export stats --help
 
-                                                                                                    
- Usage: mbariml export stats [OPTIONS] {db_path}                                                    
-                                                                                                    
- Print label counts and per-image detection stats; optionally write an image x label count matrix   
- CSV for downstream ecological analysis.                                                            
-                                                                                                    
- Counts verified localizations, named new_label where curated and the raw                           
- detected label where confirmed unchanged -- the same rule, and so the                              
- same numbers, as `export yolo`/`voc`/`id`. Pass --include-unverified to                            
- count raw detections as well, e.g. before any review has happened.                                 
-                                                                                                    
+ Usage: mbariml export stats [OPTIONS] {db_path}
+
+ Print label counts and per-image detection stats; optionally write an image x label count matrix
+ CSV for downstream ecological analysis.
+
+ Counts verified localizations, named new_label where curated and the raw
+ detected label where confirmed unchanged -- the same rule, and so the
+ same numbers, as `export yolo`/`voc`/`id`. Pass --include-unverified to
+ count raw detections as well, e.g. before any review has happened.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    db_path      <str>  Path to the DuckDB database. [required]                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output-dir                                  <str>  If set, write label_by_image_matrix.csv     │
-│                                                      here (rows=image, columns=label, value=box  │
-│                                                      count).                                     │
-│ --exclude-noise         --no-exclude-noise           Exclude 'noise' from the label counts and   │
-│                                                      the matrix.                                 │
-│                                                      [default: no-exclude-noise]                 │
-│ --include-unverified    --verified-only              Also count localizations nobody has         │
-│                                                      verified yet. Off by default, so these      │
-│                                                      counts match what `export yolo`/`voc`/`id`  │
-│                                                      write; turn it on to summarize raw detector │
-│                                                      output before review.                       │
-│                                                      [default: verified-only]                    │
-│ --top                                         <int>  Only print the top N labels by count to the │
-│                                                      console (a written matrix CSV always        │
-│                                                      includes every label).                      │
-│ --help                                               Show this message and exit.                 │
+│ --output-dir                                  <str>   If set, write label_by_image_matrix.csv    │
+│                                                       here (rows=image, columns=label, value=box │
+│                                                       count).                                    │
+│ --exclude-noise         --no-exclude-noise    <bool>  Exclude 'noise' from the label counts and  │
+│                                                       the matrix.                                │
+│                                                       [default: no-exclude-noise]                │
+│ --include-unverified    --verified-only       <bool>  Also count localizations nobody has        │
+│                                                       verified yet. Off by default, so these     │
+│                                                       counts match what `export yolo`/`voc`/`id` │
+│                                                       write; turn it on to summarize raw         │
+│                                                       detector output before review.             │
+│                                                       [default: verified-only]                   │
+│ --top                                         <int>   Only print the top N labels by count to    │
+│                                                       the console (a written matrix CSV always   │
+│                                                       includes every label).                     │
+│ --help                                        <bool>  Show this message and exit.                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml query --help
 
-                                                                                                    
- Usage: mbariml query [OPTIONS] {db_path} {sql}                                                     
-                                                                                                    
- Run SQL against DB_PATH and print the result as a table.                                           
-                                                                                                    
+ Usage: mbariml query [OPTIONS] {db_path} {sql}
+
+ Run SQL against DB_PATH and print the result as a table.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    db_path      <str>  Path to the DuckDB database. [required]                                 │
 │ *    sql          <str>  SQL to run, e.g. "SELECT new_label, COUNT(*) FROM predictions GROUP BY  │
@@ -1411,24 +1483,22 @@ mbariml query --help
 │                          [required]                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --limit        <int>  Cap on rows printed to the console (the full result is still returned).    │
-│                       [default: 50]                                                              │
-│ --help                Show this message and exit.                                                │
+│ --limit        <int>   Cap on rows printed to the console (the full result is still returned).   │
+│                        [default: 50]                                                             │
+│ --help         <bool>  Show this message and exit.                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml run --help
 
-                                                                                                    
- Usage: mbariml run [OPTIONS] {model_path} {input_path} {output_dir}                                
-                                                                                                    
- Run the scriptable chain (ingest -> embed -> cluster -> export: voc + html).                       
-                                                                                                    
- Every step reads/writes OUTPUT_DIR/yolo_predictions.duckdb, so re-running                          
- with --from past ingest resumes against whatever is already in that                                
- database -- nothing upstream is re-run or overwritten.                                             
-                                                                                                    
+ Usage: mbariml run [OPTIONS] {model_path} {input_path} {output_dir}
+
+ Run the scriptable chain (ingest -> embed -> cluster -> export: voc + html).
+
+ Every step reads/writes OUTPUT_DIR/yolo_predictions.duckdb, so re-running
+ with --from past ingest resumes against whatever is already in that
+ database -- nothing upstream is re-run or overwritten.
+
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
 │ *    model_path      <str>  Path to the YOLO model (used by the ingest step). [required]         │
 │ *    input_path      <str>  Directory of images, or a video file/directory (see --media).        │
@@ -1446,7 +1516,7 @@ mbariml run --help
 │                                                [default: export]                                 │
 │ --limit                               <int>    Limit passed through to steps that support it,    │
 │                                                for a quick test run.                             │
-│ --random               --no-random             With --limit, sample images randomly at ingest    │
+│ --random               --no-random    <bool>   With --limit, sample images randomly at ingest    │
 │                                                instead of taking the first N in sorted order.    │
 │                                                [default: no-random]                              │
 │ --seed                                <int>    Random seed, shared by --random image sampling    │
@@ -1457,20 +1527,18 @@ mbariml run --help
 │ --noise-level                         <float>  Passed through to cluster; see `mbariml cluster   │
 │                                                --help`.                                          │
 │                                                [default: 0.2]                                    │
-│ --help                                         Show this message and exit.                       │
+│ --help                                <bool>   Show this message and exit.                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 
 
 mbariml sam3 --help
 
-                                                                                                    
- Usage: mbariml sam3 [OPTIONS] COMMAND [ARGS]...                                                    
-                                                                                                    
- Download and check the optional SAM3 model the review GUI can use.                                 
-                                                                                                    
+ Usage: mbariml sam3 [OPTIONS] COMMAND [ARGS]...
+
+ Download and check the optional SAM3 model the review GUI can use.
+
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --help        <bool>  Show this message and exit.                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
 │ download  Download SAM3 (sam3.pt, ~3.4 GB) from Hugging Face for the review GUI.                 │
@@ -1478,37 +1546,35 @@ mbariml sam3 --help
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
-
 mbariml sam3 download --help
 
-                                                                                                    
- Usage: mbariml sam3 download [OPTIONS]                                                             
-                                                                                                    
- Download SAM3 (sam3.pt, ~3.4 GB) from Hugging Face for the review GUI.                             
-                                                                                                    
- The repo is gated: request access at https://huggingface.co/facebook/sam3,                         
- then log in once with `hf auth login` (or set HF_TOKEN). The file goes to                          
- the Hugging Face cache, where `mbariml review` finds it by itself. Run it                          
- again any time: an existing download is reused, not fetched again.                                 
-                                                                                                    
-╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ Usage: mbariml sam3 download [OPTIONS]
 
+ Download SAM3 (sam3.pt, ~3.4 GB) from Hugging Face for the review GUI.
+
+ The repo is gated: request access at https://huggingface.co/facebook/sam3,
+ then log in once with `hf auth login` (or set HF_TOKEN). The file goes to
+ the Hugging Face cache, where `mbariml review` finds it by itself. Run it
+ again any time: an existing download is reused, not fetched again.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --help        <bool>  Show this message and exit.                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
 mbariml sam3 check --help
 
-                                                                                                    
- Usage: mbariml sam3 check [OPTIONS]                                                                
-                                                                                                    
- Show which SAM3 model `mbariml review` would use, or what's missing.                               
-                                                                                                    
- Looks where review looks: --sam3-model, then $MBARIML_SAM3_MODEL, then the                         
- Hugging Face cache (from `mbariml sam3 download`). Only checks files and                           
- packages; does not load the model. Exits 1 if SAM3 isn't usable.                                   
-                                                                                                    
+ Usage: mbariml sam3 check [OPTIONS]
+
+ Show which SAM3 model `mbariml review` would use, or what's missing.
+
+ Looks where review looks, and takes the first that exists: --sam3-model,
+ $MBARIML_SAM3_MODEL, $SAM3_MODEL, the model review remembered (File >
+ Locate SAM3 Model...), then the Hugging Face cache (from `mbariml sam3
+ download`). Only checks files and packages; does not load the model. Exits
+ 1 if SAM3 isn't usable.
+
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --sam3-model        <str>  Check this sam3.pt instead of the one review would find by itself.    │
-│ --help                     Show this message and exit.                                           │
+│ --sam3-model        <str>   Check this sam3.pt instead of the one review would find by itself.   │
+│ --help              <bool>  Show this message and exit.                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
