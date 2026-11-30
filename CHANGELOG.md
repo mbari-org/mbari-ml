@@ -69,6 +69,13 @@ to find and fix a box an outlier report names. A label search, Hide
 verified/unverified or a confidence range would hide it, so they're turned off
 and the status line says so; numbers no longer in the database are named.
 
+**`review` refuses a database that isn't there.** Given a path with no
+database at it, `review` created an empty one -- and any missing folders --
+and opened an empty window, so a moved or mistyped database looked like one
+with nothing in it. It now stops with "No such database: ...", naming any
+database next to it ("Did you mean yolo_predictions.duckdb?"), as the other
+commands do.
+
 **Review window laid out like vars-gridview's.** The controls that were
 stacked under the image moved to where vars-gridview has them, with its labels
 and look, so moving between the two tools is easy; every feature is kept.

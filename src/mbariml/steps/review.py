@@ -37,6 +37,11 @@ def review(
         "column is shown on each tile). Same as the Open List... button."),
 ) -> None:
     """Launch the ROI review/labeling GUI."""
+    # Opening a path with no database at it would create an empty one (and
+    # its folders) and show an empty window, instead of saying it's wrong.
+    from mbariml import db
+
+    db.require_database(database_path)
     # A native crash (Qt/PySide) otherwise dies with only "SIGSEGV" -- this
     # prints the Python stack that led there to the terminal.
     faulthandler.enable()

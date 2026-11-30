@@ -117,6 +117,27 @@ def _suggest_nearby_databases(db_path: Path) -> str:
     return f" Databases in that directory: {', '.join(nearby)}."
 
 
+def require_database(db_path: str | Path) -> None:
+    """Refuse a path with no database at it, before anything opens it --
+    DuckDB would create an empty one there (and ``connect`` its folders).
+
+    Raises typer.BadParameter naming the path, plus any databases next to
+    it ("Did you mean ...?").
+    """
+    db_path = Path(db_path)
+    if not db_path.exists():
+        # typer.BadParameter specifically, not a subclass and not a plain
+        # exception: Typer renders exactly this class as a one-line "Error"
+        # panel and nothing else as anything but a full rich traceback
+        # (checked directly against click 8.5.0 -- a bare click.UsageError,
+        # a bare ClickException and even a BadParameter *subclass* all print
+        # a traceback). A mistyped path is a usage error, not a crash, and a
+        # stack dump for one buries the single line that says what is wrong.
+        raise typer.BadParameter(
+            f"No such database: {db_path}.{_suggest_nearby_databases(db_path)}"
+        )
+
+
 @contextlib.contextmanager
 def connect(db_path: str | Path, *, must_exist: bool = False) -> Iterator[duckdb.DuckDBPyConnection]:
     """Open a DuckDB connection that is always closed on the way out.
@@ -136,17 +157,8 @@ def connect(db_path: str | Path, *, must_exist: bool = False) -> Iterator[duckdb
     database next to a real 1 GB one.
     """
     db_path = Path(db_path)
-    if must_exist and not db_path.exists():
-        # typer.BadParameter specifically, not a subclass and not a plain
-        # exception: Typer renders exactly this class as a one-line "Error"
-        # panel and nothing else as anything but a full rich traceback
-        # (checked directly against click 8.5.0 -- a bare click.UsageError,
-        # a bare ClickException and even a BadParameter *subclass* all print
-        # a traceback). A mistyped path is a usage error, not a crash, and a
-        # stack dump for one buries the single line that says what is wrong.
-        raise typer.BadParameter(
-            f"No such database: {db_path}.{_suggest_nearby_databases(db_path)}"
-        )
+    if must_exist:
+        require_database(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = duckdb.connect(str(db_path))
     logger.debug("Opened DuckDB connection: %s", db_path)
