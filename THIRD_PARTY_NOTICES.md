@@ -57,6 +57,10 @@ vars-gridview's `src/vars_gridview/lib/vision/display_adjust.py`, kept
 identical so both tools display images the same way. Its algorithms were
 developed in mbariml's review GUI and ported to vars-gridview first.
 
+The review window's layout, its look (`style.py`) and the quick-label
+favourites follow vars-gridview's main window; `flow_layout.py` and
+`json_tree.py` are ported from its `ui/widgets/` (PyQt6 to PySide6).
+
 vars-gridview is distributed under the MIT License:
 
 ```

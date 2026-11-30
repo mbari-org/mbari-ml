@@ -69,6 +69,25 @@ to find and fix a box an outlier report names. A label search, Hide
 verified/unverified or a confidence range would hide it, so they're turned off
 and the status line says so; numbers no longer in the database are named.
 
+**Review window laid out like vars-gridview's.** The controls that were
+stacked under the image moved to where vars-gridview has them, with its labels
+and look, so moving between the two tools is easy; every feature is kept.
+Toolbar and menus: Open List, page navigation. Above the grid: the Label filter
+(the old Search, ROI numbers included) and the confidence range -- applied
+when the slider stops moving, no Show button -- with Clear filters for both,
+and the view row (Color-correct, Local contrast, Fix color fringes, Sharpen,
+Brightness, Contrast, Reset view, Tile size). Above the image view: Add New
+ROI, Add ROI with SAM3, Tighten Boxes, Pick White, Auto White. Below it, new:
+the selected box's stored fields and its image. Bottom: favourite labels (new,
+as vars-gridview's quick-label chips), then QUIT, Zoom, Hide Verified/Unverified,
+Sort by + SORT, OPEN VIDEO, VERIFY/UNVERIFY, Class Label + LABEL, SELECT PAGE,
+CLEAR SELECTIONS, DELETE, with vars-gridview's colours on label, verify,
+unverify and delete. The theme is QDarkStyle (vars-gridview's DarkStyle; View
+> Theme also offers the system's Default), replacing the hand-written dark
+stylesheet; help text that took up the panel is in tooltips and Help > Review
+Tips. Window size, splitters, tile size, favourites and theme are kept between
+sessions. Reset view now also turns Color-correct off, as vars-gridview's does.
+
 **Review display shares vars-gridview's code, and slider changes stay off the
 GUI thread.** Colour correction, Fix colour fringes, Sharpen and
 brightness/contrast now come from `mbariml/gui/display_adjust.py`, a verbatim

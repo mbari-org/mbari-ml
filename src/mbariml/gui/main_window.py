@@ -41,28 +41,32 @@ embedding and sharpness are recomputed from the new crop.
 
 from __future__ import annotations
 
+import json
 from collections import Counter
-
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QEvent, QPoint, QThreadPool, Qt, QTimer, Slot
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QSettings, QThreadPool, Qt, QTimer, Slot
+from PySide6.QtGui import QAction, QActionGroup, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QFileDialog,
     QApplication,
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QGraphicsView,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QSizePolicy,
     QSlider,
+    QSpacerItem,
     QSpinBox,
+    QSplitter,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
@@ -73,6 +77,8 @@ from mbariml.gui.combo_completion import complete_inline
 from mbariml.gui.confidence_dialog import ConfidenceHiddenDialog, summarize as summarize_hidden
 from mbariml.gui.detail_view import DetailView
 from mbariml.gui.display_adjust import brightness_contrast
+from mbariml.gui.flow_layout import FlowLayout
+from mbariml.gui.json_tree import JSONTree
 from mbariml.gui.mosaic_view import MosaicView, MosaicVisibilityFilters
 from mbariml.gui.range_slider import RangeSlider
 from mbariml.gui.rect_widget import RectWidget
@@ -81,6 +87,15 @@ from mbariml.gui.roi_service import RoiService, crop_and_encode
 from mbariml.gui.runnables import Worker
 from mbariml.gui.sam3_popup import Sam3BoxPopup
 from mbariml.gui.selection_coordinator import MosaicSelectionCoordinator, RubberBandSelector, SelectionModel
+from mbariml.gui.style import (
+    ACTION_BUTTON_PALETTE,
+    DEFAULT_THEME,
+    THEME_OPTIONS,
+    UiTypography,
+    action_button_style,
+    apply_theme,
+    control_font,
+)
 from mbariml.image_quality import compute_sharpness
 from mbariml.logging_utils import get_logger
 from mbariml.paths import ImageLocator
@@ -126,127 +141,9 @@ SCROLL_LOAD_DEBOUNCE_MS = 100
 # disappears, and say so in the status bar rather than truncating silently.
 MAX_DETAIL_BOXES = 200
 
-# Dark palette for the whole window -- the default light Qt theme's bright
-# white panels are genuinely hard on the eyes reviewing imagery in a dark
-# room for long stretches. Applied once via self.setStyleSheet() in
-# __init__, so it cascades to every child widget in the controls panel;
-# per-widget stylesheets set elsewhere (the red Quit button, tile fills in
-# RectWidget.paint()) still take precedence for their own widget, same as
-# any CSS cascade. The mosaic QGraphicsView/QGraphicsScene background and
-# the pyqtgraph detail view aren't styleable via Qt stylesheets -- see
-# their own setBackground()/setBackgroundBrush() calls below.
-_BG = "#1e1f22"  # window background
-_PANEL = "#2b2d31"  # inputs/buttons
-_PANEL_HOVER = "#35373c"
-_PANEL_PRESSED = "#222327"
-_BORDER = "#46484d"
-_TEXT = "#e3e3e3"
-_TEXT_DISABLED = "#6f7278"
-_ACCENT = "#34a1eb"  # matches RectWidget.SELECTION_HIGHLIGHT_COLOR
-_KEYLINE = "#ffffff"  # checkbox indicator outline -- see QCheckBox::indicator below
-# Styling QCheckBox::indicator at all replaces the platform's native
-# indicator, checkmark included, so the checked state draws its own. as_posix:
-# Qt stylesheet url()s want forward slashes on every platform.
-_CHECK_ICON = (Path(__file__).parent / "check.svg").as_posix()
-
-DARK_STYLESHEET = f"""
-    QWidget {{
-        background-color: {_BG};
-        color: {_TEXT};
-        selection-background-color: {_ACCENT};
-        selection-color: #ffffff;
-    }}
-    QMainWindow, QGraphicsView {{
-        background-color: {_BG};
-        border: none;
-    }}
-    QLabel {{
-        background: transparent;
-    }}
-    QPushButton {{
-        background-color: {_PANEL};
-        border: 1px solid {_BORDER};
-        border-radius: 4px;
-        padding: 4px 10px;
-    }}
-    QPushButton:hover {{
-        background-color: {_PANEL_HOVER};
-    }}
-    QPushButton:pressed {{
-        background-color: {_PANEL_PRESSED};
-    }}
-    QPushButton:disabled {{
-        color: {_TEXT_DISABLED};
-        background-color: {_PANEL_PRESSED};
-    }}
-    QComboBox, QLineEdit, QSpinBox {{
-        background-color: {_PANEL};
-        border: 1px solid {_BORDER};
-        border-radius: 4px;
-        padding: 3px 6px;
-    }}
-    QComboBox:disabled, QLineEdit:disabled, QSpinBox:disabled {{
-        color: {_TEXT_DISABLED};
-    }}
-    QComboBox QAbstractItemView {{
-        background-color: {_PANEL};
-        color: {_TEXT};
-        selection-background-color: {_ACCENT};
-        outline: none;
-    }}
-    QCheckBox {{
-        background: transparent;
-        spacing: 6px;
-    }}
-    /* A white keyline so an unchecked box doesn't vanish into the dark panel. */
-    QCheckBox::indicator {{
-        width: 14px;
-        height: 14px;
-        border: 1px solid {_KEYLINE};
-        border-radius: 3px;
-        background-color: {_PANEL};
-    }}
-    QCheckBox::indicator:hover {{
-        background-color: {_PANEL_HOVER};
-    }}
-    QCheckBox::indicator:checked {{
-        background-color: {_ACCENT};
-        image: url("{_CHECK_ICON}");
-    }}
-    QCheckBox::indicator:disabled {{
-        border-color: {_TEXT_DISABLED};
-    }}
-    QSlider::groove:horizontal {{
-        height: 4px;
-        background: {_BORDER};
-        border-radius: 2px;
-    }}
-    QSlider::handle:horizontal {{
-        background: {_ACCENT};
-        width: 14px;
-        margin: -6px 0;
-        border-radius: 7px;
-    }}
-    QMenu {{
-        background-color: {_PANEL};
-        color: {_TEXT};
-        border: 1px solid {_BORDER};
-    }}
-    QMenu::item:selected {{
-        background-color: {_ACCENT};
-    }}
-    QScrollBar:vertical, QScrollBar:horizontal {{
-        background: {_BG};
-        border: none;
-    }}
-    QScrollBar::handle {{
-        background: {_PANEL_HOVER};
-        border-radius: 4px;
-    }}
-    QMessageBox {{
-        background-color: {_BG};
-    }}
-"""
+# Confidence range: applied this long after the slider stops moving (it
+# re-queries, so not on every step of a drag).
+CONFIDENCE_DEBOUNCE_MS = 300
 
 
 def _frame_for_display(roi_service: RoiService, image_path: str, brightness: int, contrast: float,
@@ -277,15 +174,41 @@ def _wrap_without_widening(label: QLabel) -> None:
     label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
 
+def _group(*widgets: QWidget) -> QWidget:
+    """Keep a caption and its control together when a row wraps."""
+    box = QWidget()
+    row = QHBoxLayout(box)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(4)
+    for widget in widgets:
+        row.addWidget(widget)
+    return box
+
+
+def _flow_row(*widgets: QWidget) -> QWidget:
+    """A row that wraps onto more lines when the pane is narrow, instead of
+    forcing the grid's pane to be as wide as all its controls; items are
+    centred on their line (vars-gridview's controls bar)."""
+    row = QWidget()
+    flow = FlowLayout(row, spacing=10, center_vertically=True)
+    flow.setContentsMargins(0, 0, 0, 0)
+    for widget in widgets:
+        flow.addWidget(widget)
+    row.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    return row
+
+
 class MainWindow(QMainWindow):
     def __init__(
         self, database_path: str, label: str | None = None, page_size: int = 500, sam3_model: str | None = None,
         box_list: str | None = None,
     ) -> None:
         super().__init__()
-        self.setWindowTitle("ROI Labeling App")
-        self.setGeometry(100, 100, 2400, 1400)
-        self.setStyleSheet(DARK_STYLESHEET)
+        self.setWindowTitle(f"mbariml review -- {Path(database_path).name}")
+        # Window size, splitters, tile size, theme and favourite labels, kept
+        # between sessions (as vars-gridview keeps its own).
+        self._settings = QSettings("MBARI", "mbariml review")
+        apply_theme(QApplication.instance(), self._settings.value("gui/style", DEFAULT_THEME))
 
         # mbariml.db.init_curation_db() is a context manager (guarantees the
         # DuckDB connection is flushed/closed) but this window needs a
@@ -446,6 +369,10 @@ class MainWindow(QMainWindow):
         self._local_contrast_timer = QTimer(self)
         self._local_contrast_timer.setSingleShot(True)
         self._local_contrast_timer.timeout.connect(self._apply_local_contrast)
+        self._confidence_timer = QTimer(self)
+        self._confidence_timer.setSingleShot(True)
+        self._confidence_timer.timeout.connect(self._on_confidence_filter_clicked)
+        self._info_columns: list[str] | None = None  # see _refresh_info_panel
 
         self.graphics_view = QGraphicsView()
         self.graphics_view.installEventFilter(self)
@@ -476,19 +403,8 @@ class MainWindow(QMainWindow):
         self._roi_loading = MosaicRoiLoadingCoordinator(parent=self, max_concurrency=ROI_LOAD_CONCURRENCY)
         self._roi_loading.progress.connect(self._on_roi_loading_progress)
 
-        main_layout = QHBoxLayout()
-        main_layout.addWidget(self.graphics_view, stretch=3)
-
-        right_layout = QVBoxLayout()
-        right_layout.addWidget(self._create_full_image_view(), stretch=2)
-        right_layout.addWidget(self._create_controls(), stretch=1)
-        right_container = QWidget()
-        right_container.setLayout(right_layout)
-        main_layout.addWidget(right_container, stretch=2)
-
-        central_widget = QWidget()
-        central_widget.setLayout(main_layout)
-        self.setCentralWidget(central_widget)
+        self._build_window()
+        self._restore_window_state()
 
         self._install_shortcuts()
         self._refresh_known_labels()
@@ -502,6 +418,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         """Stop pending background loads and flush/close the DuckDB connection."""
         self._closing = True  # results still in flight are ignored from here on
+        self._save_window_state()
         self._sam3_point_request += 1
         self._sam3_tighten_request += 1
         self._gpu_pool.clear()  # drop queued GPU jobs; a running one finishes on its own
@@ -542,6 +459,10 @@ class MainWindow(QMainWindow):
             self.unselect_all()
 
     def eventFilter(self, source, event) -> bool:  # noqa: N802
+        if getattr(self, "_closing", False):
+            # Widgets are being torn down; touching one (label_combo) would
+            # raise "Internal C++ object already deleted" at exit.
+            return False
         # getattr: the graphics view's events reach this filter before the
         # controls panel (and so label_combo) is built.
         label_combo = getattr(self, "label_combo", None)
@@ -561,334 +482,637 @@ class MainWindow(QMainWindow):
                 return True  # consume so QGraphicsView doesn't also auto-scroll
         return super().eventFilter(source, event)
 
-    # -- Controls panel -------------------------------------------------------
+    # -- Window layout (vars-gridview's) -----------------------------------------
 
-    def _create_full_image_view(self) -> QWidget:
+    def _build_window(self) -> None:
+        """The window, laid out as vars-gridview's (see mbariml.gui.style):
+
+        * menu bar and toolbar -- Open List, page navigation;
+        * left: filter and view controls above the grid, the status lines
+          under it;
+        * right: the image view, with its tools (adding boxes, SAM3, Pick
+          White) above it, and the selected box's details under it;
+        * a strip of favourite labels, then the action bar along the bottom.
+
+        Splitters between them are draggable and remembered, like the
+        window's size and position (see _restore_window_state).
+        """
+        base_font = QFont()
+        base_font.setPointSize(UiTypography.BASE_POINT_SIZE)
+        self.setFont(base_font)
+
+        self._build_menus_and_toolbar()
+
+        # -- left: controls bar, grid, status --------------------------------
+        left_panel = QWidget()
+        left_layout = QVBoxLayout(left_panel)
+        left_layout.addWidget(self._build_controls_bar())
+        self.graphics_view.setMinimumWidth(320)
+        # Always shown: a scrollbar appearing or disappearing changes the
+        # viewport's width and so the column count (vars-gridview's fix).
+        self.graphics_view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        left_layout.addWidget(self.graphics_view, 1)
+        self.status_label = QLabel("")
+        _wrap_without_widening(self.status_label)
+        self.status_label.setToolTip(
+            "Right-click a tile to rank every ROI in the database by similarity to it (all pages), "
+            "or to delete it. Tile and box captions show both labels: bold = curated, plain = "
+            "original YOLO class."
+        )
+        left_layout.addWidget(self.status_label)
+        self.verified_count_label = QLabel("")
+        _wrap_without_widening(self.verified_count_label)
+        left_layout.addWidget(self.verified_count_label)
+
+        # -- right: image tools + image view, details -------------------------
         self._detail_view = DetailView(self)
-        return self._detail_view
+        image_panel = QWidget()
+        image_layout = QVBoxLayout(image_panel)
+        image_layout.setContentsMargins(0, 0, 0, 0)
+        image_layout.addWidget(self._build_image_tools())
+        image_layout.addWidget(self._detail_view, 1)
 
-    def _create_controls(self) -> QWidget:
-        controls_layout = QVBoxLayout()
+        info_font = QFont()
+        info_font.setPointSize(UiTypography.INFO_PANEL_POINT_SIZE)
+        self.box_info_tree = JSONTree()
+        self.image_info_tree = JSONTree()
+        for tree in (self.box_info_tree, self.image_info_tree):
+            tree.setFont(info_font)
+        info_splitter = QSplitter(Qt.Orientation.Horizontal)
+        info_splitter.addWidget(self.box_info_tree)
+        info_splitter.addWidget(self.image_info_tree)
 
-        add_new_layout = QHBoxLayout()
-        self.add_new_button = QPushButton("+ Add New ROI")
-        self.add_new_button.setCheckable(True)
-        self.add_new_button.setStyleSheet(
-            "QPushButton { background-color: #2fa84f; color: white; font-weight: bold; }"
-            "QPushButton:hover { background-color: #36bd59; }"
-            "QPushButton:checked { background-color: #1f7a38; }"
-        )
-        self.add_new_button.toggled.connect(self._on_add_new_toggled)
-        self.sam3_add_button = QPushButton("+ Add ROI with SAM3")
-        self.sam3_add_button.setCheckable(True)
-        self.sam3_add_button.setStyleSheet(
-            "QPushButton { background-color: #1f8a9e; color: white; font-weight: bold; }"
-            "QPushButton:hover { background-color: #26a0b7; }"
-            "QPushButton:checked { background-color: #155f6d; }"
-            f"QPushButton:disabled {{ background-color: {_PANEL}; color: {_TEXT_DISABLED}; }}"
-        )
-        self.sam3_add_button.toggled.connect(self._on_sam3_add_toggled)
-        self.sam3_tighten_button = QPushButton("Tighten Boxes (SAM3)")
-        self.sam3_tighten_button.clicked.connect(self._on_tighten_image_clicked)
-        for button in (self.add_new_button, self.sam3_add_button, self.sam3_tighten_button):
-            # Sized to their text, not stretched across the whole panel.
-            button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-            add_new_layout.addWidget(button)
-        add_new_layout.addStretch(1)
-        self._set_sam3_controls_enabled(self._sam3_unavailable)
-        controls_layout.addLayout(add_new_layout)
-        add_help = QLabel(
-            "Missed a detection? Add New ROI: drag a box on the image panel above, then type its label. "
-            "Add ROI with SAM3: click the object, Tab to pick the box size, type its label, Enter. "
-            "Both stay on for more boxes until clicked again (or Esc). "
-            "Tighten Boxes refits every box on the shown image; you preview them first."
-        )
-        add_help.setWordWrap(True)
-        controls_layout.addWidget(add_help)
+        self.image_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.image_splitter.addWidget(image_panel)
+        self.image_splitter.addWidget(info_splitter)
+        self.image_splitter.setStretchFactor(0, 4)
+        self.image_splitter.setStretchFactor(1, 1)
 
-        sort_layout = QHBoxLayout()
-        sort_layout.addWidget(QLabel("Sort by:"))
-        self.sort_dropdown = QComboBox()
-        self.sort_dropdown.addItems(
-            [*query_service.SORT_COLUMNS, query_service.OUTLIER_SORT_OPTION, query_service.ANIMAL_SORT_OPTION]
-        )
-        self.sort_dropdown.setCurrentText(self.sort_option)
-        self.sort_dropdown.currentTextChanged.connect(self._on_sort_changed)
-        sort_layout.addWidget(self.sort_dropdown)
-        sort_dialog_button = QPushButton("Sort...")
-        sort_dialog_button.setToolTip(
-            "Stack sort keys: sort by one, then break its ties by the next -- e.g. New Label, then "
-            "Sharpness, for each label's sharpest crops first. The stack is added to Sort by."
-        )
-        sort_dialog_button.clicked.connect(self._on_sort_dialog_clicked)
-        sort_layout.addWidget(sort_dialog_button)
-        self.clear_similarity_button = QPushButton("Clear Similarity Sort")
-        self.clear_similarity_button.setEnabled(False)
-        self.clear_similarity_button.clicked.connect(self._on_clear_similarity_sort)
-        sort_layout.addWidget(self.clear_similarity_button)
-        self.open_list_button = QPushButton("Open List...")
-        self.open_list_button.setToolTip(
+        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.main_splitter.addWidget(left_panel)
+        self.main_splitter.addWidget(self.image_splitter)
+        self.main_splitter.setStretchFactor(0, 3)
+        self.main_splitter.setStretchFactor(1, 2)
+
+        # -- favourite labels strip (collapsible) -----------------------------
+        self.outer_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.outer_splitter.addWidget(self.main_splitter)
+        self.outer_splitter.addWidget(self._build_favorites_panel())
+        self.outer_splitter.setCollapsible(0, False)
+        self.outer_splitter.setCollapsible(1, True)
+        self.outer_splitter.setStretchFactor(0, 1)
+
+        central = QWidget()
+        central_layout = QVBoxLayout(central)
+        central_layout.addWidget(self.outer_splitter, 1)
+        central_layout.addLayout(self._build_action_bar())
+        self.setCentralWidget(central)
+
+    def _build_menus_and_toolbar(self) -> None:
+        """File / View / Go / Help menus, and vars-gridview's toolbar."""
+        style = self.style()
+        self.open_list_action = QAction(style.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton),
+                                        "Open List...", self)
+        self.open_list_action.setShortcut(QKeySequence.StandardKey.Open)
+        self.open_list_action.setToolTip(
             "Show the boxes listed in a CSV (a roi_index column; a 'suggested' or 'note' column is shown on each "
             "tile) -- e.g. an anomaly list. Sort by then sorts within the list; Close List returns to the sort."
         )
-        self.open_list_button.clicked.connect(self._on_open_list_clicked)
-        sort_layout.addWidget(self.open_list_button)
-        controls_layout.addLayout(sort_layout)
-        controls_layout.addWidget(QLabel("Right-click an ROI to rank every ROI in the database by similarity to it (all pages, not just this one)."))
+        self.open_list_action.triggered.connect(self._on_open_list_clicked)
+        self.previous_page_action = QAction(style.standardIcon(QStyle.StandardPixmap.SP_ArrowBack),
+                                            "Previous Page", self)
+        self.previous_page_action.triggered.connect(self.previous_page)
+        self.next_page_action = QAction(style.standardIcon(QStyle.StandardPixmap.SP_ArrowForward), "Next Page", self)
+        self.next_page_action.triggered.connect(self.next_page)
+        quit_action = QAction("Quit", self)
+        quit_action.setShortcut(QKeySequence.StandardKey.Quit)
+        quit_action.triggered.connect(self.close)
 
-        controls_layout.addWidget(
-            QLabel("Tile/box captions show both labels: bold = curated, plain = original YOLO class.")
-        )
+        menu_bar = self.menuBar()
+        file_menu = menu_bar.addMenu("&File")
+        file_menu.addAction(self.open_list_action)
+        file_menu.addSeparator()
+        file_menu.addAction(quit_action)
 
-        controls_layout.addWidget(QLabel("Search (filters the grid to matching ROIs):"))
-        search_layout = QHBoxLayout()
+        view_menu = menu_bar.addMenu("&View")
+        theme_menu = view_menu.addMenu("Theme")
+        self._theme_actions = QActionGroup(self)
+        current = self._settings.value("gui/style", DEFAULT_THEME)
+        for name, theme_id in THEME_OPTIONS:
+            action = theme_menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(theme_id == current)
+            action.triggered.connect(lambda _checked=False, t=theme_id: self._set_theme(t))
+            self._theme_actions.addAction(action)
+
+        go_menu = menu_bar.addMenu("&Go")
+        go_menu.addAction(self.previous_page_action)
+        go_menu.addAction(self.next_page_action)
+
+        help_menu = menu_bar.addMenu("&Help")
+        tips_action = help_menu.addAction("Review Tips...")
+        tips_action.triggered.connect(self._show_review_tips)
+
+        toolbar = self.addToolBar("toolbar")
+        toolbar.setObjectName("toolbar")
+        toolbar.setMovable(False)
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        toolbar.addAction(self.open_list_action)
+        toolbar.addSeparator()
+        toolbar.addAction(self.previous_page_action)
+        toolbar.addWidget(QLabel(" Page "))
+        self.page_jump_spinbox = QSpinBox()
+        self.page_jump_spinbox.setMinimum(1)
+        self.page_jump_spinbox.setMaximum(1)  # widened once a page has actually loaded
+        self.page_jump_spinbox.setValue(1)
+        self.page_jump_spinbox.setToolTip("Type a page number and press Enter (or Go).")
+        # Enter in the spinbox jumps too, without needing the button.
+        self.page_jump_spinbox.editingFinished.connect(self._on_jump_to_page)
+        toolbar.addWidget(self.page_jump_spinbox)
+        jump_button = QPushButton("Go")
+        jump_button.clicked.connect(self._on_jump_to_page)
+        toolbar.addWidget(jump_button)
+        toolbar.addAction(self.next_page_action)
+
+    def _build_controls_bar(self) -> QWidget:
+        """vars-gridview's controls above the grid: a filter row (label
+        search, confidence range, Clear filters), a line saying what the
+        confidence range hides, and the view row (colour correction, fringes,
+        sharpen, brightness, contrast, Reset view, tile size)."""
+        bar = QWidget()
+        layout = QVBoxLayout(bar)
+        layout.setContentsMargins(0, 0, 0, 2)
+        layout.setSpacing(2)
+        bar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+        # -- filter row ------------------------------------------------------
         self.search_combo = QComboBox()
         self.search_combo.setEditable(True)
-        self.search_combo.setPlaceholderText("Type or select a concept, or ROI numbers (#354378)... (Enter to search)")
-        # Same reasoning as label_combo below: only _refresh_known_labels()
-        # should change this list.
+        self.search_combo.setMinimumContentsLength(22)
+        self.search_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.search_combo.setPlaceholderText("All labels -- or ROI numbers (#354378)")
+        self.search_combo.setToolTip(
+            "Show only ROIs with this label (new label where set, else the original), on every page. "
+            "Type to search, Enter to apply. ROI numbers (354378, #354378, or several) open just those "
+            "boxes, whatever their label; Close List (or Esc) goes back."
+        )
+        # Only _refresh_known_labels() changes this list.
         self.search_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.search_combo.setCurrentText(self.label_filter or "")
         self.search_combo.lineEdit().returnPressed.connect(self._on_search)
         complete_inline(self.search_combo)
         # activated (not currentTextChanged) fires only when an item is
-        # actually picked from the popup list, not on every keystroke while
-        # typing -- typing shouldn't reload the whole grid character by
-        # character.
+        # actually picked from the popup list, not on every keystroke.
         self.search_combo.activated.connect(lambda _index: self._on_search())
-        search_layout.addWidget(self.search_combo)
-        search_button = QPushButton("Search")
-        search_button.clicked.connect(self._on_search)
-        search_layout.addWidget(search_button)
-        self.clear_search_button = QPushButton("Clear Search")
+
+        self.confidence_slider = RangeSlider(0, 100)  # 0-100 -> 0.00-1.00
+        self.confidence_slider.setFixedWidth(200)
+        self.confidence_slider.setToolTip(
+            "Show only ROIs whose YOLO detection confidence is in this range (drag either end; arrow "
+            "keys nudge). Applied when you stop moving it. View only: never changes stored data."
+        )
+        self.confidence_slider.valuesChanged.connect(self._on_confidence_slider_moved)
+        self.confidence_label = QLabel(self._confidence_text(0, 100))
+        self.confidence_label.setMinimumWidth(
+            self.confidence_label.fontMetrics().horizontalAdvance("0.00 - 1.00") + 6
+        )
+        self.clear_search_button = QPushButton("Clear filters")
+        self.clear_search_button.setToolTip("Show every label and the full 0-1 confidence range.")
         self.clear_search_button.setEnabled(bool(self.label_filter))
-        self.clear_search_button.clicked.connect(self._on_clear_search)
-        search_layout.addWidget(self.clear_search_button)
-        controls_layout.addLayout(search_layout)
+        self.clear_search_button.clicked.connect(self._on_clear_filters)
+        layout.addWidget(_flow_row(
+            _group(QLabel("Label:"), self.search_combo),
+            _group(QLabel("Confidence:"), self.confidence_slider, self.confidence_label),
+            self.clear_search_button,
+        ))
 
-        zoom_layout = QHBoxLayout()
-        zoom_layout.addWidget(QLabel("Tile size:"))
-        self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
-        self.zoom_slider.setMinimum(ZOOM_MIN)
-        self.zoom_slider.setMaximum(ZOOM_MAX)
-        self.zoom_slider.setValue(ZOOM_DEFAULT)
-        self.zoom_slider.valueChanged.connect(self._on_zoom_changed)
-        zoom_layout.addWidget(self.zoom_slider)
-        controls_layout.addLayout(zoom_layout)
+        self.confidence_hidden_label = QLabel("")
+        _wrap_without_widening(self.confidence_hidden_label)
+        self.confidence_details_button = QPushButton("Details...")
+        self.confidence_details_button.setToolTip("How many ROIs of each class the confidence range hides.")
+        self.confidence_details_button.setEnabled(False)
+        self.confidence_details_button.clicked.connect(self._on_confidence_details_clicked)
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
+        status_row.addWidget(self.confidence_hidden_label, 1)
+        status_row.addWidget(self.confidence_details_button)
+        layout.addLayout(status_row)
 
-        # Brightness/contrast for the ROI grid -- faint or low-contrast
-        # animals against sediment are much easier to pick out with these
-        # than at native exposure. View-only, like the tile-size slider.
-        brightness_layout = QHBoxLayout()
-        self.brightness_label = QLabel("Brightness:   0")
-        brightness_layout.addWidget(self.brightness_label)
-        self.brightness_slider = QSlider(Qt.Orientation.Horizontal)
-        self.brightness_slider.setMinimum(BRIGHTNESS_MIN)
-        self.brightness_slider.setMaximum(BRIGHTNESS_MAX)
-        self.brightness_slider.setValue(BRIGHTNESS_DEFAULT)
-        self.brightness_slider.valueChanged.connect(self._on_brightness_changed)
-        brightness_layout.addWidget(self.brightness_slider)
-        controls_layout.addLayout(brightness_layout)
-
-        contrast_layout = QHBoxLayout()
-        self.contrast_label = QLabel("Contrast: 1.00x")
-        contrast_layout.addWidget(self.contrast_label)
-        self.contrast_slider = QSlider(Qt.Orientation.Horizontal)
-        self.contrast_slider.setMinimum(CONTRAST_MIN)
-        self.contrast_slider.setMaximum(CONTRAST_MAX)
-        self.contrast_slider.setValue(CONTRAST_DEFAULT)
-        self.contrast_slider.valueChanged.connect(self._on_contrast_changed)
-        contrast_layout.addWidget(self.contrast_slider)
-        self.sharpen_box = QCheckBox("Sharpen")
-        self.sharpen_box.setToolTip(
-            "Crisp up the tiles' edges (unsharp mask, scaled to how much each crop is "
-            "enlarged). Helps soft legs and texture; can't fix motion blur, and adds "
-            "grain to very dark crops. Display only."
-        )
-        self.sharpen_box.toggled.connect(self._on_sharpen_toggled)
-        contrast_layout.addWidget(self.sharpen_box)
-        self.fringes_box = QCheckBox("Fix colour fringes")
-        self.fringes_box.setToolTip(
-            "Shift each tile's red and blue back onto green where they've separated into "
-            "rainbow edges (measured on each crop). Narrows the rainbow smear on moving "
-            "animals rather than removing it. Display only."
-        )
-        self.fringes_box.toggled.connect(self._on_fringes_toggled)
-        contrast_layout.addWidget(self.fringes_box)
-        reset_display_button = QPushButton("Reset")
-        reset_display_button.setToolTip(
-            "Return brightness and contrast to neutral, and turn Sharpen and Fix colour fringes off."
-        )
-        reset_display_button.clicked.connect(self._reset_display_adjustment)
-        contrast_layout.addWidget(reset_display_button)
-        controls_layout.addLayout(contrast_layout)
-        self.colour_correct_box = QCheckBox("Color-correct display")
+        # -- view row --------------------------------------------------------
+        self.colour_correct_box = QCheckBox("Color-correct")
         self.colour_correct_box.setToolTip(
             "Remove the water's colour cast and restore contrast and colour in what you see "
             "(tiles and the image), measured on each whole image so a tile keeps its own "
             "colour. Display only: labels, boxes and embeddings use the original pixels."
         )
         self.colour_correct_box.toggled.connect(self._on_colour_correct_toggled)
-        colour_layout = QHBoxLayout()
-        colour_layout.addWidget(self.colour_correct_box)
-        self.local_contrast_label = QLabel("Local contrast: off")
-        colour_layout.addWidget(self.local_contrast_label)
+        self.local_contrast_label = QLabel("Local contrast")
         self.local_contrast_slider = QSlider(Qt.Orientation.Horizontal)
         self.local_contrast_slider.setRange(0, LOCAL_CONTRAST_MAX_STEPS)
         self.local_contrast_slider.setValue(0)
+        self.local_contrast_slider.setFixedWidth(90)
         self.local_contrast_slider.setToolTip(
             "CLAHE on the colour-corrected display: brings out faint, low-contrast "
-            "objects, at the cost of grain and a harsher look. Off by default."
+            "objects, at the cost of grain and a harsher look. Off at the far left."
         )
         self.local_contrast_slider.valueChanged.connect(self._on_local_contrast_changed)
-        colour_layout.addWidget(self.local_contrast_slider)
+
+        self.fringes_box = QCheckBox("Fix color fringes")
+        self.fringes_box.setToolTip(
+            "Shift each tile's red and blue back onto green where they've separated into "
+            "rainbow edges (measured on each crop). Narrows the rainbow smear on moving "
+            "animals rather than removing it. ~10-25 ms per tile. Display only."
+        )
+        self.fringes_box.toggled.connect(self._on_fringes_toggled)
+        self.sharpen_box = QCheckBox("Sharpen")
+        self.sharpen_box.setToolTip(
+            "Crisp up the tiles' edges (unsharp mask, scaled to how much each crop is "
+            "enlarged). Helps soft legs and texture; can't fix motion blur, and leaves flat "
+            "sediment and dark water alone. Display only."
+        )
+        self.sharpen_box.toggled.connect(self._on_sharpen_toggled)
+
+        self.brightness_label = QLabel("Brightness")
+        self.brightness_slider = QSlider(Qt.Orientation.Horizontal)
+        self.brightness_slider.setRange(BRIGHTNESS_MIN, BRIGHTNESS_MAX)
+        self.brightness_slider.setValue(BRIGHTNESS_DEFAULT)
+        self.brightness_slider.setFixedWidth(110)
+        self.brightness_slider.valueChanged.connect(self._on_brightness_changed)
+        self.contrast_label = QLabel("Contrast")
+        self.contrast_slider = QSlider(Qt.Orientation.Horizontal)
+        self.contrast_slider.setRange(CONTRAST_MIN, CONTRAST_MAX)
+        self.contrast_slider.setValue(CONTRAST_DEFAULT)
+        self.contrast_slider.setFixedWidth(110)
+        self.contrast_slider.valueChanged.connect(self._on_contrast_changed)
+        reset_view_button = QPushButton("Reset view")
+        reset_view_button.setToolTip(
+            "Turn every view adjustment off: brightness, contrast, Sharpen, Fix color fringes, "
+            "Color-correct and Local contrast."
+        )
+        reset_view_button.clicked.connect(self._reset_display_adjustment)
+
+        self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
+        self.zoom_slider.setRange(ZOOM_MIN, ZOOM_MAX)
+        self.zoom_slider.setSingleStep(5)
+        self.zoom_slider.setPageStep(25)
+        self.zoom_slider.setValue(ZOOM_DEFAULT)
+        self.zoom_slider.setFixedWidth(120)
+        self.zoom_slider.setToolTip(
+            "Make every tile in the grid bigger or smaller (same as Zoom in the bottom bar). "
+            "Not affected by Reset view."
+        )
+        self.zoom_slider.valueChanged.connect(self._on_zoom_changed)
+        self.zoom_value_label = QLabel(f"{ZOOM_DEFAULT}%")
+        self.zoom_value_label.setMinimumWidth(self.zoom_value_label.fontMetrics().horizontalAdvance("200%") + 6)
+
+        for widget in (self.local_contrast_label, self.local_contrast_slider):
+            widget.setEnabled(False)  # until Color-correct is on
+        layout.addWidget(_flow_row(
+            self.colour_correct_box,
+            _group(self.local_contrast_label, self.local_contrast_slider),
+            self.fringes_box,
+            self.sharpen_box,
+            _group(self.brightness_label, self.brightness_slider),
+            _group(self.contrast_label, self.contrast_slider),
+            reset_view_button,
+            _group(QLabel("Tile size"), self.zoom_slider, self.zoom_value_label),
+        ))
+        return bar
+
+    def _build_image_tools(self) -> QWidget:
+        """Tools that work on the image view: adding boxes (by hand or with
+        SAM3), tightening them, and picking a white."""
+        self.add_new_button = QPushButton("+ Add New ROI")
+        self.add_new_button.setCheckable(True)
+        self.add_new_button.setStyleSheet(action_button_style(ACTION_BUTTON_PALETTE.add_box))
+        self.add_new_button.setToolTip(
+            "Missed a detection? Drag a box on the image, then type its label. Stays on for more "
+            "boxes until clicked again (or Esc)."
+        )
+        self.add_new_button.toggled.connect(self._on_add_new_toggled)
+        self.sam3_add_button = QPushButton("+ Add ROI with SAM3")
+        self.sam3_add_button.setCheckable(True)
+        self.sam3_add_button.setStyleSheet(action_button_style(ACTION_BUTTON_PALETTE.add_box_sam3))
+        self.sam3_add_button.toggled.connect(self._on_sam3_add_toggled)
+        self.sam3_tighten_button = QPushButton("Tighten Boxes (SAM3)")
+        self.sam3_tighten_button.clicked.connect(self._on_tighten_image_clicked)
+        self._set_sam3_controls_enabled(self._sam3_unavailable)
+
         self.white_pick_button = QPushButton("Pick White")
         self.white_pick_button.setCheckable(True)
         self.white_pick_button.setToolTip(
             "Click something you know is white or grey (sand, a sponge, a calibration "
-            "target) on the image panel: every frame from the same video -- or, for "
-            "stills, the same folder -- is then balanced so that it's neutral."
+            "target) on the image: every frame from the same video -- or, for "
+            "stills, the same folder -- is then balanced so that it's neutral. Needs Color-correct."
         )
         self.white_pick_button.toggled.connect(self._on_white_pick_toggled)
-        colour_layout.addWidget(self.white_pick_button)
         self.white_clear_button = QPushButton("Auto White")
         self.white_clear_button.setToolTip(
             "Forget the picked white for this image's video or folder and go back "
             "to the automatic estimate."
         )
         self.white_clear_button.clicked.connect(self._on_white_clear_clicked)
-        colour_layout.addWidget(self.white_clear_button)
-        for widget in (self.local_contrast_label, self.local_contrast_slider,
-                       self.white_pick_button, self.white_clear_button):
-            widget.setEnabled(False)  # until "Color-correct display" is on
-        controls_layout.addLayout(colour_layout)
-        controls_layout.addWidget(
-            QLabel("View-only: brightens/stretches/sharpens the ROI thumbnails to help spot faint "
-                   "animals. Never changes stored data.")
-        )
+        for widget in (self.white_pick_button, self.white_clear_button):
+            widget.setEnabled(False)  # until Color-correct is on
 
-        confidence_layout = QHBoxLayout()
-        self.confidence_label = QLabel(self._confidence_text(0, 100))
-        confidence_layout.addWidget(self.confidence_label)
-        self.confidence_slider = RangeSlider(0, 100)  # 0-100 -> 0.00-1.00
-        self.confidence_slider.valuesChanged.connect(self._on_confidence_slider_moved)
-        confidence_layout.addWidget(self.confidence_slider)
-        show_confidence_button = QPushButton("Show")
-        show_confidence_button.clicked.connect(self._on_confidence_filter_clicked)
-        confidence_layout.addWidget(show_confidence_button)
-        controls_layout.addLayout(confidence_layout)
-        controls_layout.addWidget(
-            QLabel("View-only: shows only ROIs whose YOLO detection confidence is in this range (drag either "
-                   "end, then Show). Never changes stored data.")
-        )
-        confidence_hidden_layout = QHBoxLayout()
-        self.confidence_hidden_label = QLabel("")
-        _wrap_without_widening(self.confidence_hidden_label)
-        confidence_hidden_layout.addWidget(self.confidence_hidden_label, 1)
-        self.confidence_details_button = QPushButton("Details...")
-        self.confidence_details_button.setToolTip("How many ROIs of each class the confidence range hides.")
-        self.confidence_details_button.setEnabled(False)
-        self.confidence_details_button.clicked.connect(self._on_confidence_details_clicked)
-        confidence_hidden_layout.addWidget(self.confidence_details_button)
-        controls_layout.addLayout(confidence_hidden_layout)
+        tools = QWidget()
+        row = QHBoxLayout(tools)
+        row.setContentsMargins(0, 0, 0, 0)
+        for button in (self.add_new_button, self.sam3_add_button, self.sam3_tighten_button):
+            row.addWidget(button)
+        row.addStretch(1)
+        row.addWidget(self.white_pick_button)
+        row.addWidget(self.white_clear_button)
+        return tools
 
-        visibility_layout = QHBoxLayout()
-        verify_button = QPushButton("Verify (V)")
-        verify_button.clicked.connect(self.verify_selected)
-        visibility_layout.addWidget(verify_button)
-        unverify_button = QPushButton("Unverify (Shift+V)")
-        unverify_button.clicked.connect(self.unverify_selected)
-        visibility_layout.addWidget(unverify_button)
-        self.hide_verified_box = QCheckBox("Hide verified")
+    def _build_favorites_panel(self) -> QWidget:
+        """vars-gridview's quick-label favourites: ★ SAVE FAVORITE keeps the
+        label typed in Class Label as a chip; clicking a chip labels the
+        selection with it; right-click removes it. Kept between sessions."""
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(2)
+        header = QHBoxLayout()
+        save_button = QPushButton("★ SAVE FAVORITE")
+        save_button.setFont(control_font())
+        save_button.setToolTip("Save the label in Class Label as a one-click favourite")
+        save_button.clicked.connect(self._save_favorite_label)
+        header.addWidget(save_button)
+        header.addStretch()
+        layout.addLayout(header)
+        chips = QWidget()
+        self._favorites_layout = FlowLayout(chips, spacing=4)
+        layout.addWidget(chips, 1)
+        self._render_favorites()
+        return panel
+
+    def _build_action_bar(self) -> QHBoxLayout:
+        """vars-gridview's bottom bar: QUIT, Zoom, Hide verified/unverified,
+        Sort, Open Video, Verify/Unverify, then the label to apply and the
+        selection actions."""
+        font = control_font()
+        bar = QHBoxLayout()
+
+        quit_button = QPushButton("QUIT")
+        quit_button.clicked.connect(self.close)
+        bar.addWidget(quit_button)
+        zoom_caption = QLabel("Zoom")
+        zoom_caption.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        bar.addWidget(zoom_caption)
+        self.zoom_spinbox = QSpinBox()
+        self.zoom_spinbox.setRange(ZOOM_MIN, ZOOM_MAX)
+        self.zoom_spinbox.setSingleStep(5)
+        self.zoom_spinbox.setSuffix("%")
+        self.zoom_spinbox.setValue(ZOOM_DEFAULT)
+        self.zoom_spinbox.setToolTip("Tile size (same as the Tile size slider)")
+        self.zoom_spinbox.valueChanged.connect(self.zoom_slider.setValue)
+        bar.addWidget(self.zoom_spinbox)
+
+        hide_column = QVBoxLayout()
+        self.hide_verified_box = QCheckBox("Hide Verified")
         self.hide_verified_box.toggled.connect(self._on_hide_verified_toggled)
-        visibility_layout.addWidget(self.hide_verified_box)
-        self.hide_unverified_box = QCheckBox("Hide unverified")
+        self.hide_unverified_box = QCheckBox("Hide Unverified")
         self.hide_unverified_box.toggled.connect(self._on_hide_unverified_toggled)
-        visibility_layout.addWidget(self.hide_unverified_box)
-        controls_layout.addLayout(visibility_layout)
+        hide_column.addWidget(self.hide_verified_box)
+        hide_column.addWidget(self.hide_unverified_box)
+        bar.addLayout(hide_column)
 
-        controls_layout.addWidget(QLabel("Relabel selected (type a new label, or pick an existing one):"))
-        label_editor_layout = QHBoxLayout()
-        self.label_combo = QComboBox()
-        self.label_combo.setEditable(True)
-        self.label_combo.setPlaceholderText("Enter or select a label... (Enter to apply)")
-        # Editable QComboBox defaults to inserting whatever you type into
-        # its own item list on Enter -- that would pile up ad hoc duplicate
-        # entries every time this is used. _refresh_known_labels() is the
-        # only thing that should ever change the item list (it already adds
-        # a newly-used label next refresh, sourced from the database).
-        self.label_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.label_combo.lineEdit().returnPressed.connect(self.update_labels)
-        # The last applied label stays in the field; focusing it selects
-        # that text so typing replaces it (see eventFilter).
-        self.label_combo.lineEdit().installEventFilter(self)
-        complete_inline(self.label_combo)
-        label_editor_layout.addWidget(self.label_combo)
-        label_button = QPushButton("Label")
-        label_button.clicked.connect(self.update_labels)
-        label_editor_layout.addWidget(label_button)
-        controls_layout.addLayout(label_editor_layout)
-
-        action_layout = QHBoxLayout()
-        delete_button = QPushButton("Delete (Del)")
-        delete_button.clicked.connect(self.delete_selected_rois)
-        action_layout.addWidget(delete_button)
-        select_page_button = QPushButton("Select Page (Ctrl+A)")
-        select_page_button.setToolTip("Select every tile shown on this page -- then V verifies them all.")
-        select_page_button.clicked.connect(self.select_all_on_page)
-        action_layout.addWidget(select_page_button)
-        unselect_button = QPushButton("Unselect All (Esc)")
-        unselect_button.clicked.connect(self.unselect_all)
-        action_layout.addWidget(unselect_button)
+        sort_column = QVBoxLayout()
+        sort_row = QHBoxLayout()
+        self.sort_dropdown = QComboBox()
+        self.sort_dropdown.addItems(
+            [*query_service.SORT_COLUMNS, query_service.OUTLIER_SORT_OPTION, query_service.ANIMAL_SORT_OPTION]
+        )
+        self.sort_dropdown.setCurrentText(self.sort_option)
+        self.sort_dropdown.setToolTip("Sort by")
+        self.sort_dropdown.currentTextChanged.connect(self._on_sort_changed)
+        sort_row.addWidget(self.sort_dropdown)
+        sort_button = QPushButton("SORT")
+        sort_button.setToolTip(
+            "Stack sort keys: sort by one, then break its ties by the next -- e.g. New Label, then "
+            "Sharpness, for each label's sharpest crops first. The stack is added to Sort by."
+        )
+        sort_button.clicked.connect(self._on_sort_dialog_clicked)
+        sort_row.addWidget(sort_button)
+        sort_column.addLayout(sort_row)
+        self.clear_similarity_button = QPushButton("Clear Similarity Sort")
+        self.clear_similarity_button.setEnabled(False)
+        self.clear_similarity_button.clicked.connect(self._on_clear_similarity_sort)
+        sort_column.addWidget(self.clear_similarity_button)
+        bar.addLayout(sort_column)
         # Only meaningful for video-derived ROIs; enabled/disabled per
         # selection in _refresh_open_video_button so a greyed-out button is
         # itself the answer to "did this come from video?".
-        self.open_video_button = QPushButton("Open Video")
+        self.open_video_button = QPushButton("OPEN VIDEO")
         self.open_video_button.setEnabled(False)
         self.open_video_button.setToolTip(
             "Open the source video at this detection's timestamp. "
             "Only available for ROIs that came from `mbariml infer video`."
         )
         self.open_video_button.clicked.connect(self.open_source_video)
-        action_layout.addWidget(self.open_video_button)
-        controls_layout.addLayout(action_layout)
+        bar.addWidget(self.open_video_button)
 
-        nav_layout = QHBoxLayout()
-        prev_button = QPushButton("Previous")
-        prev_button.clicked.connect(self.previous_page)
-        next_button = QPushButton("Next")
-        next_button.clicked.connect(self.next_page)
-        nav_layout.addWidget(prev_button)
-        nav_layout.addWidget(next_button)
-        nav_layout.addWidget(QLabel("Go to page:"))
-        self.page_jump_spinbox = QSpinBox()
-        self.page_jump_spinbox.setMinimum(1)
-        self.page_jump_spinbox.setMaximum(1)  # widened once a page has actually loaded
-        self.page_jump_spinbox.setValue(1)
-        nav_layout.addWidget(self.page_jump_spinbox)
-        jump_button = QPushButton("Go")
-        jump_button.clicked.connect(self._on_jump_to_page)
-        nav_layout.addWidget(jump_button)
-        # Enter in the spinbox jumps too, without needing the button.
-        self.page_jump_spinbox.editingFinished.connect(self._on_jump_to_page)
-        self.verified_count_label = QLabel("")
-        nav_layout.addWidget(self.verified_count_label)
-        quit_button = QPushButton("Quit")
-        quit_button.clicked.connect(self.close)
-        quit_button.setStyleSheet(
-            "QPushButton { background-color: #ff3b30; color: white; font-weight: bold; }"
-            "QPushButton:hover { background-color: #e0342b; }"
+        verify_column = QVBoxLayout()
+        verify_button = QPushButton("VERIFY")
+        verify_button.setToolTip("Verify the selected ROIs (V)")
+        verify_button.setStyleSheet(action_button_style(ACTION_BUTTON_PALETTE.verify))
+        verify_button.clicked.connect(self.verify_selected)
+        unverify_button = QPushButton("UNVERIFY")
+        unverify_button.setToolTip("Unverify the selected ROIs (Shift+V)")
+        unverify_button.setStyleSheet(action_button_style(ACTION_BUTTON_PALETTE.unverify))
+        unverify_button.clicked.connect(self.unverify_selected)
+        verify_column.addWidget(verify_button)
+        verify_column.addWidget(unverify_button)
+        bar.addLayout(verify_column)
+
+        bar.addItem(QSpacerItem(200, 20, QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum))
+
+        class_caption = QLabel("Class Label")
+        class_caption.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        bar.addWidget(class_caption)
+        self.label_combo = QComboBox()
+        self.label_combo.setEditable(True)
+        self.label_combo.setMinimumContentsLength(18)
+        self.label_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.label_combo.setPlaceholderText("Type or pick a label (Enter applies)")
+        self.label_combo.setToolTip("The label to apply to the selected ROIs; applying it also verifies them.")
+        # Editable QComboBox defaults to inserting whatever you type into
+        # its own item list on Enter -- that would pile up ad hoc duplicate
+        # entries every time this is used. _refresh_known_labels() is the
+        # only thing that should ever change the item list.
+        self.label_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.label_combo.lineEdit().returnPressed.connect(self.update_labels)
+        # The last applied label stays in the field; focusing it selects
+        # that text so typing replaces it (see eventFilter).
+        self.label_combo.lineEdit().installEventFilter(self)
+        complete_inline(self.label_combo)
+        bar.addWidget(self.label_combo)
+        label_button = QPushButton("LABEL")
+        label_button.setToolTip("Apply the label to the selected ROIs (and verify them)")
+        label_button.setStyleSheet(action_button_style(ACTION_BUTTON_PALETTE.label))
+        label_button.clicked.connect(self.update_labels)
+        bar.addWidget(label_button)
+        select_page_button = QPushButton("SELECT PAGE")
+        select_page_button.setToolTip("Select every tile shown on this page (Ctrl+A) -- then V verifies them all.")
+        select_page_button.clicked.connect(self.select_all_on_page)
+        bar.addWidget(select_page_button)
+        clear_button = QPushButton("CLEAR SELECTIONS")
+        clear_button.setToolTip("Clear the selection (Esc)")
+        clear_button.clicked.connect(self.unselect_all)
+        bar.addWidget(clear_button)
+        delete_button = QPushButton("DELETE")
+        delete_button.setToolTip("Delete the selected ROIs (Del); asks first")
+        delete_button.setStyleSheet(action_button_style(ACTION_BUTTON_PALETTE.delete))
+        delete_button.clicked.connect(self.delete_selected_rois)
+        bar.addWidget(delete_button)
+
+        for i in range(bar.count()):
+            self._set_font_recursive(bar.itemAt(i), font)
+        return bar
+
+    @staticmethod
+    def _set_font_recursive(item, font: QFont) -> None:
+        widget = item.widget()
+        if widget is not None:
+            widget.setFont(font)
+        layout = item.layout()
+        if layout is not None:
+            for i in range(layout.count()):
+                MainWindow._set_font_recursive(layout.itemAt(i), font)
+
+    # -- Window state, theme, favourites -------------------------------------
+
+    def _restore_window_state(self) -> None:
+        """Size and position, splitters and tile size, as last closed."""
+        geometry = self._settings.value("gui/geometry")
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+        else:
+            self.setGeometry(100, 100, 2400, 1400)
+        for key, splitter in (("gui/main_splitter", self.main_splitter),
+                              ("gui/image_splitter", self.image_splitter),
+                              ("gui/outer_splitter", self.outer_splitter)):
+            state = self._settings.value(key)
+            if state is not None:
+                splitter.restoreState(state)
+        if self._settings.value("gui/outer_splitter") is None:
+            self.outer_splitter.setSizes([1000, 60])
+        try:
+            zoom = int(self._settings.value("gui/zoom", ZOOM_DEFAULT))
+        except (TypeError, ValueError):
+            zoom = ZOOM_DEFAULT
+        self.zoom_slider.setValue(max(ZOOM_MIN, min(ZOOM_MAX, zoom)))
+
+    def _save_window_state(self) -> None:
+        self._settings.setValue("gui/geometry", self.saveGeometry())
+        self._settings.setValue("gui/main_splitter", self.main_splitter.saveState())
+        self._settings.setValue("gui/image_splitter", self.image_splitter.saveState())
+        self._settings.setValue("gui/outer_splitter", self.outer_splitter.saveState())
+        self._settings.setValue("gui/zoom", self._zoom_percent)
+
+    def _set_theme(self, theme: str) -> None:
+        self._settings.setValue("gui/style", theme)
+        apply_theme(QApplication.instance(), theme)
+
+    def _show_review_tips(self) -> None:
+        QMessageBox.information(
+            self, "Review Tips",
+            "Click a tile to select it and show its image; Cmd/Ctrl-click adds, Shift-click selects a range, "
+            "drag selects several (a drag from a selected tile deselects). Arrow keys move the selection.\n\n"
+            "V verifies the selection, Shift+V unverifies it; Del deletes; Esc clears the selection (or leaves "
+            "an add or pick mode, or closes a list).\n\n"
+            "Right-click a tile to rank every ROI in the database by similarity to it (all pages), or to delete "
+            "it.\n\n"
+            "Tile and box captions show both labels: bold = curated, plain = original YOLO class.\n\n"
+            "Missed a detection? + Add New ROI: drag a box on the image, then type its label. + Add ROI with "
+            "SAM3: click the object, Tab to pick the box size, type its label, Enter. Both stay on until clicked "
+            "again (or Esc). Tighten Boxes refits every box on the shown image; you preview them first.\n\n"
+            "The view adjustments (Color-correct, Sharpen, brightness, ...) only change what you see, never "
+            "the stored images, boxes or embeddings.",
         )
-        nav_layout.addWidget(quit_button)
-        controls_layout.addLayout(nav_layout)
 
-        self.status_label = QLabel("")
-        _wrap_without_widening(self.status_label)
-        controls_layout.addWidget(self.status_label)
+    def _load_favorites(self) -> list[str]:
+        try:
+            favorites = json.loads(self._settings.value("labeling/quick_label_favorites", "[]"))
+        except (TypeError, ValueError):
+            return []
+        return [f for f in favorites if isinstance(f, str) and f]
 
-        controls_widget = QWidget()
-        controls_widget.setLayout(controls_layout)
-        return controls_widget
+    def _render_favorites(self) -> None:
+        layout = self._favorites_layout
+        while layout.count():
+            item = layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        for label in self._load_favorites():
+            chip = QPushButton(label)
+            chip.setToolTip(f"Label the selected ROIs '{label}' (and verify them). Right-click to remove.")
+            chip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            chip.clicked.connect(lambda _checked=False, text=label: self._apply_favorite_label(text))
+            chip.customContextMenuRequested.connect(
+                lambda pos, text=label, button=chip: self._show_favorite_menu(button, pos, text)
+            )
+            layout.addWidget(chip)
+
+    def _save_favorite_label(self) -> None:
+        label = self.label_combo.currentText().strip()
+        if not label:
+            QMessageBox.warning(self, "Empty Favorite", "Type or pick a label in Class Label first.")
+            return
+        favorites = self._load_favorites()
+        if label in favorites:
+            QMessageBox.warning(self, "Duplicate Favorite", f"'{label}' is already a favourite.")
+            return
+        self._settings.setValue("labeling/quick_label_favorites", json.dumps([*favorites, label]))
+        self._render_favorites()
+
+    def _apply_favorite_label(self, label: str) -> None:
+        if not self.selection_model.selected:
+            self.status_label.setText("Select ROIs first, then click a favourite to label them.")
+            return
+        self.label_combo.setCurrentText(label)
+        self._apply_label_to_selected(label)
+
+    def _show_favorite_menu(self, button: QPushButton, pos, label: str) -> None:
+        menu = QMenu(self)
+        remove = menu.addAction("Remove favorite")
+        if menu.exec(button.mapToGlobal(pos)) is remove:
+            favorites = [f for f in self._load_favorites() if f != label]
+            self._settings.setValue("labeling/quick_label_favorites", json.dumps(favorites))
+            self._render_favorites()
+
+    def _refresh_info_panel(self) -> None:
+        """The details panel under the image: the most recently selected
+        ROI's row (minus the crop and embeddings) and its image."""
+        selected = self.selection_model.selected
+        if not selected:
+            self.box_info_tree.set_data(None)
+            self.image_info_tree.set_data(None)
+            return
+        roi_index = selected[-1].roi_index
+        cursor = self.conn.cursor()
+        if self._info_columns is None:  # every column but the crop and the embeddings
+            self._info_columns = [c for (c,) in cursor.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = 'predictions' "
+                "AND data_type <> 'BLOB' AND data_type NOT LIKE '%[]'"
+            ).fetchall()]
+        columns = self._info_columns
+        row = cursor.execute(
+            f"SELECT {', '.join(columns)} FROM predictions WHERE roi_index = ?", [roi_index]
+        ).fetchone()
+        if row is None:
+            self.box_info_tree.set_data(None)
+            self.image_info_tree.set_data(None)
+            return
+        record = {c: v for c, v in zip(columns, row, strict=True) if v is not None}
+        image_keys = ("image_name", "image_path", "video_path", "frame_number", "frame_time_s")
+        box = {k: v for k, v in record.items() if k not in image_keys}
+        for key in ("x_min", "y_min", "x_max", "y_max", "confidence", "sharpness"):
+            if isinstance(box.get(key), float):
+                box[key] = round(box[key], 3)
+        self.box_info_tree.set_data({"box": box})
+        self.image_info_tree.set_data({"image": {k: record[k] for k in image_keys if k in record}})
 
     # -- Status / quick labels ------------------------------------------------
 
@@ -1402,6 +1626,25 @@ class MainWindow(QMainWindow):
             name += f" ({', '.join(lifted)} turned off to show them)"
         self._open_ids(ids, {}, name)
 
+    def _on_clear_filters(self) -> None:
+        """Clear filters: every label, and the full 0-1 confidence range."""
+        self._confidence_timer.stop()
+        narrowed = self.min_confidence > 0 or self.max_confidence < 1
+        if narrowed:
+            self.confidence_slider.blockSignals(True)
+            self.confidence_slider.setValues(0, 100)
+            self.confidence_slider.blockSignals(False)
+            self.confidence_label.setText(self._confidence_text(0, 100))
+            self.min_confidence, self.max_confidence = 0.0, 1.0
+            self.similarity_order = None
+            self.similarity_reference = None
+            self.similarity_pool_total = None
+        if self.label_filter:
+            self._on_clear_search()  # reloads
+        elif narrowed:
+            self.current_page = 0
+            self.load_page()
+
     def _on_clear_search(self) -> None:
         """Drop the search filter and go back to showing everything."""
         if not self.label_filter:
@@ -1414,6 +1657,10 @@ class MainWindow(QMainWindow):
 
     def _on_zoom_changed(self, value: int) -> None:
         self._zoom_percent = value
+        self.zoom_value_label.setText(f"{value}%")
+        self.zoom_spinbox.blockSignals(True)
+        self.zoom_spinbox.setValue(value)
+        self.zoom_spinbox.blockSignals(False)
         zoom = value / 100.0
         for rect_widget in self._rect_widgets:
             rect_widget.update_zoom(zoom)
@@ -1421,12 +1668,12 @@ class MainWindow(QMainWindow):
 
     def _on_brightness_changed(self, value: int) -> None:
         self._brightness = value
-        self.brightness_label.setText(f"Brightness: {value:+4d}" if value else "Brightness:   0")
+        self.brightness_label.setText(f"Brightness {value:+d}" if value else "Brightness")
         self._schedule_display_adjustment()
 
     def _on_contrast_changed(self, value: int) -> None:
         self._contrast_percent = value
-        self.contrast_label.setText(f"Contrast: {value / 100:.2f}x")
+        self.contrast_label.setText("Contrast" if value == CONTRAST_DEFAULT else f"Contrast {value / 100:.2f}x")
         self._schedule_display_adjustment()
 
     def _reset_display_adjustment(self) -> None:
@@ -1437,6 +1684,9 @@ class MainWindow(QMainWindow):
         self.contrast_slider.setValue(CONTRAST_DEFAULT)
         self.sharpen_box.setChecked(False)
         self.fringes_box.setChecked(False)
+        # As vars-gridview's Reset view: colour correction off too.
+        self.local_contrast_slider.setValue(0)
+        self.colour_correct_box.setChecked(False)
 
     def _on_sharpen_toggled(self, checked: bool) -> None:
         # One re-render per click, so no debounce like the sliders.
@@ -1467,17 +1717,14 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _confidence_text(low: int, high: int) -> str:
-        return f"Confidence: {low / 100:.2f}-{high / 100:.2f}"
+        return f"{low / 100:.2f} - {high / 100:.2f}"
 
     def _on_confidence_slider_moved(self, low: int, high: int) -> None:
-        """Live-update the label only -- actually narrowing the view is an
-        explicit "Show" click, not tied to every intermediate drag/keyboard
-        step. Unlike the zoom slider (purely client-side, cheap), this
-        drives a requery; QSlider's sliderReleased signal doesn't fire for
-        keyboard-driven changes, so tying the filter to that would silently
-        never apply when adjusted via arrow keys -- an explicit button
-        sidesteps that regardless of input method."""
+        """Update the range shown, and apply it once the slider has been
+        still for CONFIDENCE_DEBOUNCE_MS (it re-queries, so not on every step
+        of a drag) -- by mouse or arrow keys alike, as vars-gridview's."""
         self.confidence_label.setText(self._confidence_text(low, high))
+        self._confidence_timer.start(CONFIDENCE_DEBOUNCE_MS)
 
     def _on_confidence_filter_clicked(self) -> None:
         """Apply the slider's current range as the confidence range of what's
@@ -1504,6 +1751,7 @@ class MainWindow(QMainWindow):
         """One line under the confidence slider: how much the range hides."""
         narrowed = self.min_confidence > 0 or self.max_confidence < 1
         self.confidence_details_button.setEnabled(narrowed)
+        self.clear_search_button.setEnabled(bool(self.label_filter) or narrowed)
         if not narrowed:
             self.confidence_hidden_label.setText("No confidence range set: nothing hidden.")
             return
@@ -1611,7 +1859,7 @@ class MainWindow(QMainWindow):
     def _on_local_contrast_changed(self, value: int) -> None:
         self._local_contrast = value / 2
         self.local_contrast_label.setText(
-            f"Local contrast: {self._local_contrast:.1f}" if value else "Local contrast: off"
+            f"Local contrast {self._local_contrast:.1f}" if value else "Local contrast"
         )
         self._local_contrast_timer.start(LOCAL_CONTRAST_DEBOUNCE_MS)
 
@@ -1717,6 +1965,7 @@ class MainWindow(QMainWindow):
     @Slot(list)
     def _on_selection_changed(self, selected: list[RectWidget]) -> None:
         self._selection.update_widget_selection_flags(selected)
+        self._refresh_info_panel()
         self._refresh_open_video_button()
         self.update_status_bar()
         # Recolor only -- see the comment in _on_rect_clicked's "same image"

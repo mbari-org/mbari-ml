@@ -18,13 +18,15 @@ then out again as training data. Described in
 
 ![The mbariml review GUI](docs/review_gui.png)
 
-*`mbariml review` — the curation GUI. Left: the ROI mosaic, tinted by label
-with a green check on verified ROIs, the selected tile outlined in blue.
-Right: the full source frame with every detection overlaid as a draggable box
-(the selected one in red), over the controls panel: adding ROIs by hand or
-with SAM3, tightening boxes, sorting and similarity search, display-only
-brightness/contrast and color correction, a confidence range, and
-verify/relabel/delete.*
+*`mbariml review` — the curation GUI, laid out like MBARI's vars-gridview.
+Left: the label and confidence filters and the display-only view controls
+(color correction, sharpening, brightness/contrast, tile size) above the ROI
+mosaic, tinted by label with a green check on verified ROIs, the selected
+tile outlined in blue. Right: the full source frame with every detection
+overlaid as a draggable box (the selected one in red), with the tools for
+adding ROIs by hand or with SAM3 above it and the selected box's details
+below. Along the bottom: favourite labels, then sort, verify, label and
+delete.*
 
 **Also in this repo:** [`cheat_sheet.txt`](cheat_sheet.txt) (one worked
 example per command, plus verbatim `--help` for all of them) ·
@@ -453,7 +455,28 @@ while preserving the human labels.
 
 ### Using the review GUI well
 
-`mbariml review DB_PATH` labels/deletes ROIs one page at a time:
+`mbariml review DB_PATH` labels/deletes ROIs one page at a time. The window
+is laid out like vars-gridview's, so moving between the two tools is easy:
+
+- **Toolbar** (and the File / Go menus): Open List..., Previous Page, a page
+  number to jump to, Next Page.
+- **Above the grid:** the **Label** filter and the **Confidence** range
+  (**Clear filters** resets both), a line saying what the range hides, then
+  the view row: Color-correct, Local contrast, Fix color fringes, Sharpen,
+  Brightness, Contrast, **Reset view** and Tile size. Under the grid: the
+  status line and the Verified/Unverified counter.
+- **Right:** above the image view, + Add New ROI, + Add ROI with SAM3,
+  Tighten Boxes, Pick White and Auto White; below it, every stored field of
+  the selected box (right-click a value to copy it) and its image.
+- **Bottom:** favourite labels (**★ SAVE FAVORITE** keeps the label in Class
+  Label as a chip; clicking a chip labels the selection with it; right-click
+  removes it), then QUIT, Zoom, Hide Verified / Hide Unverified, Sort by with
+  SORT and Clear Similarity Sort, OPEN VIDEO, VERIFY / UNVERIFY, Class Label
+  with LABEL, SELECT PAGE, CLEAR SELECTIONS and DELETE.
+- The splitters between panels can be dragged. Window size, splitters, tile
+  size, favourite labels and the theme (**View > Theme**: DarkStyle, as
+  vars-gridview's, or the system's Default) are kept between sessions.
+  **Help > Review Tips** summarises the mouse and keyboard controls.
 
 - **Click** a thumbnail to select it, **Shift-click** to select a range,
   **Ctrl-click** (Cmd on macOS) to add to the selection.
@@ -462,9 +485,9 @@ while preserving the human labels.
   selection. A drag that **starts on an already-selected tile deselects**
   the tiles it touches instead. Dragging past the top or bottom edge scrolls
   the grid.
-- Type a label into the relabel field (free text, or pick from the dropdown
-  of labels already in use) and press **Enter**, or click **Label**, to
-  apply it to the current selection. The label stays in the field (until the
+- Type a label into **Class Label** (free text, or pick from the dropdown
+  of labels already in use) and press **Enter**, or click **LABEL**, to
+  apply it to the current selection (a favourite chip does the same in one click). The label stays in the field (until the
   GUI restarts), so the next selection takes it with another Enter; typing
   replaces it.
 - **Delete** removes the current selection (asks for confirmation first —
@@ -472,7 +495,8 @@ while preserving the human labels.
   that's part of the selection; on a tile that isn't, **right-click →
   Delete...** removes just that one (also confirmed first).
 - **Escape** clears the selection.
-- **Confidence range** (two-handle slider, then **Show**): shows only ROIs
+- **Confidence range** (two-handle slider above the grid, applied when you
+  stop moving it): shows only ROIs
   whose YOLO confidence is in the range, both ends included -- drag the
   ends to, say, 0.20 and 0.30 to review just that band. Click a handle (or
   Tab to the slider) and the arrow keys move it by 0.01, Page Up/Down by
@@ -484,7 +508,7 @@ while preserving the human labels.
   class -- total, shown, hidden, % hidden, sortable by any column, with
   **Copy table** for a spreadsheet. Both follow the search, like the
   Verified counter, and ignore Hide verified/unverified.
-- **Search** (type or pick a label, Enter) shows only ROIs whose *effective*
+- **Label** (above the grid; type or pick a label, Enter) shows only ROIs whose *effective*
   label matches: the new label where one is set, otherwise the original
   label -- the same label the tile shows in bold. A row renamed from `trash`
   to `animal` is found by `animal`, not by `trash`. The dropdown lists exactly
@@ -530,14 +554,14 @@ while preserving the human labels.
 - **Open List...** (or `mbariml review DB --list FILE.csv`) shows just the
   boxes a CSV names, in its order: a `roi_index` column, and optionally a
   `suggested` or `note` column shown on each tile ("Polychaeta -> Actiniaria").
-  Search works within the list, so one kind of fix at a time is search, Ctrl+A,
+  The Label filter works within the list, so one kind of fix at a time is filter, Ctrl+A,
   type the label. Sort by sorts within the list too ("List order" is the
   file's order); By animal leaves the list. Right-click **Find similar** (or
   **...with same label**) ranks just the listed boxes, every page of the list;
   **Find similar in whole database** reaches past it, and Clear Similarity
   Sort comes back to the list. Close List (or Escape) goes back to the sort you had before.
 - **Search by ROI number:** type `354378`, `#354378` or several (`354378, 12345`)
-  into Search to open just those boxes as a list, whatever their label or
+  into the Label filter to open just those boxes as a list, whatever their label or
   verified state (a label search, Hide verified/unverified and the confidence
   range are turned off so they show). Close List (or Escape) goes back.
 - **Sort by "Outliers in label"** goes label by label, the *least typical*
@@ -547,7 +571,7 @@ while preserving the human labels.
   blurred swimming shapes, the last crisp squat lobsters. Needs `mbariml
   embed`; respects the search, Hide verified/unverified and the confidence
   range; ranking 575k ROIs takes ~7 s.
-- **Select Page (Ctrl+A)** selects every tile shown on the page, so a page of
+- **SELECT PAGE (Ctrl+A)** selects every tile shown on the page, so a page of
   look-alikes is verified with Ctrl+A then **V**. In a text field Ctrl+A
   still selects the text. The **tile-size slider** goes down to 25% (40
   tiles a row on a laptop screen) to see a whole page at once.
@@ -555,36 +579,37 @@ while preserving the human labels.
   **"Confidence (low-high)"** its weakest, for clearing out false positives.
   Both respect the confidence range, so 0.10-0.30 low-high walks the
   marginal band from the bottom up.
-- The status line under the buttons always shows the current page, how many
+- The status line under the grid always shows the current page, how many
   ROIs are shown, and how many are selected, so a keypress never surprises you.
-- **Brightness / Contrast sliders** (below the tile-size slider) adjust the
+- **Brightness / Contrast sliders** (in the view row above the grid) adjust the
   ROI thumbnails across the whole grid — faint animals against sediment, or
   low-contrast crops from deep footage, are often far easier to identify
   stretched than at native exposure. Both change lightness only, never
   colour; contrast pivots on each tile's own mean lightness, so the two
   sliders act independently rather than fighting each other, and
-  **Reset** returns both to neutral (and turns Sharpen and Fix colour fringes
-  off). View-only: the
+  **Reset view** turns every view adjustment off (brightness, contrast,
+  Sharpen, Fix color fringes, Color-correct). They apply to the image view too.
+  View-only: the
   stored ROI is never modified, so this changes nothing you export.
-- **Sharpen** (next to Contrast) runs an adaptive unsharp mask on the tiles'
+- **Sharpen** (in the view row) runs an adaptive unsharp mask on the tiles'
   lightness at the size they're shown, its radius following how much each
   crop is enlarged. It sharpens edges and backs off where the detail is no
   stronger than the crop's noise, so sediment and dark water don't turn to
   grain, and it leaves colour alone so fringes aren't sharpened. It can't undo
   motion blur.
-- **Fix colour fringes** (next to Sharpen) shifts each tile's red and blue
+- **Fix color fringes** (in the view row) shifts each tile's red and blue
   channels back onto green where they've pulled apart into rainbow edges
   (measured on each crop, kept only if it reduces the fringe), then smooths the
   colour -- not the brightness -- along edges. On crops with separated channels
   it removes about a third of the fringe; on a fast-moving animal the rainbow
-  smear narrows rather than disappears. Display only; Reset turns both off.
-- **Sort...** (next to Sort by) stacks sort keys, as vars-gridview does: Add
+  smear narrows rather than disappears. Display only; Reset view turns it off.
+- **SORT** (next to Sort by, in the bottom bar) stacks sort keys, as vars-gridview does: Add
   keys, drag them into order, Reverse any of them (or double-click). The first
   key sorts and each next one breaks the ties above it -- New Label, then
   Sharpness, shows each label's sharpest crops first. The stack is added to
   Sort by under its name and works inside an open list. Sharpness on its own
   sorts sharpest first.
-- **Color-correct display** removes the water's colour cast and restores
+- **Color-correct** removes the water's colour cast and restores
   contrast and the weak reds, on the tiles and the full image alike, for
   shallow sunlit footage and strobe-lit deep-sea footage alike. Per whole
   source image (so a crop keeps its colour relative to its surroundings) it
@@ -597,12 +622,12 @@ while preserving the human labels.
   `mbariml/gui/colour.py` for the measurements behind each step.
   Measured per image as tiles load (~3 ms each) and kept in memory; no cache
   file is written.
-  Beside the checkbox:
-  - **Local contrast** (off by default): CLAHE on the corrected view. It
+  With it on:
+  - **Local contrast** (beside the checkbox, off by default): CLAHE on the corrected view. It
     brings out faint, low-contrast objects, at the cost of grain (sensor
     noise and JPEG blocks grow ~50-60% at 1.0) and a harsher look. Colour
     doesn't depend on it.
-  - **Pick White**, then click something you know is white or neutral grey
+  - **Pick White** (above the image view), then click something you know is white or neutral grey
     on the image panel -- sand, a sponge, a calibration target; never open
     water, which isn't neutral. Every frame from the same video (or, for
     stills, the same folder) is then balanced so that spot is neutral,
@@ -618,7 +643,7 @@ while preserving the human labels.
 - **Hide verified / Hide unverified** narrow the grid to what still needs
   review, or to what's already done. Checking one unchecks the other, since
   both together would hide everything.
-- **Open Video** (next to Delete): for ROIs that came from `infer video`,
+- **OPEN VIDEO** (bottom bar): for ROIs that came from `infer video`,
   opens the *source footage* at the exact moment that detection was made,
   from the row's `video_path` + `frame_time_s`. Tries **IINA** (macOS), then
   **mpv**, then **VLC**, then **ffplay** — all four honor a start position —
@@ -635,7 +660,7 @@ while preserving the human labels.
   browser plays ProRes. Greyed out for ROIs that came from
   still images, so the button state itself answers "did this come from
   video?".
-- **Add New ROI** (green button, top of the controls panel): for a detection
+- **Add New ROI** (green button above the image view): for a detection
   YOLO missed entirely. Click it, drag a box on the full-image panel, type a
   label in the prompt that pops up, and repeat -- it stays armed for
   drawing as many boxes as you need, on the currently shown image or any

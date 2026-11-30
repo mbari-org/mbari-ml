@@ -25,6 +25,7 @@ dependencies = [
     "evoc>=0.3",
     "PySide6>=6.11",
     "pyqtgraph>=0.13",  # wheel-zoom/pan + draggable-box widgets for `mbariml review`
+    "qdarkstyle>=3.2",  # `mbariml review`'s theme, as vars-gridview's DarkStyle
     "huggingface_hub>=0.34",  # `mbariml sam3 download`, and review finding sam3.pt in its cache
 ]
 
@@ -40,5 +41,4 @@ mbariml = "mbariml.cli:app"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"mbariml.gui" = ["*.svg"]  # the review GUI's checkbox checkmark
 "mbariml" = ["trackers/*.yaml"]  # `infer video --tracker auto`
