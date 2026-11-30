@@ -49,8 +49,9 @@ changed" below for why it needed fixing.)
 **Optional: SAM3 in the review GUI.** `mbariml review` can use Meta's SAM3
 to draw a box from one click and to tighten loose boxes (see "Using the
 review GUI well"). Nothing else needs it, and review works exactly the same
-without it — the SAM3 buttons are just greyed out, with the reason as their
-tooltip. To turn it on, once:
+without it. If review can't find the model, its SAM3 buttons still work: they
+ask where `sam3.pt` is (so does **File > Locate SAM3 Model...**), and review
+remembers it. To set it up from scratch, once:
 
 ```bash
 pip install -e ".[sam3]"   # adds Ultralytics' CLIP (not on PyPI; PyPI's `clip` is an unrelated tool)
@@ -60,9 +61,13 @@ mbariml review DB_PATH     # finds it there; no flag or env var needed
 ```
 
 `mbariml sam3 check` says which model review will use, or what's missing.
-Review looks for the model in this order: `--sam3-model /path/to/sam3.pt`,
-then `$MBARIML_SAM3_MODEL`, then the Hugging Face cache. So a `sam3.pt` you
-already have elsewhere works without downloading it again.
+Review takes the first of these that exists: `--sam3-model /path/to/sam3.pt`,
+`$MBARIML_SAM3_MODEL`, `$SAM3_MODEL` (what the stand-alone tightening script
+reads), the model review last loaded or was pointed at, then the Hugging Face
+cache. So a `sam3.pt` you already have elsewhere works without downloading it
+again. If the model fails to load (out of memory, a damaged file), review says
+why and the next click tries again -- or locate another `sam3.pt` -- without
+restarting.
 
 It needs a GPU (CUDA or Apple MPS) to be pleasant: on an M3 Ultra it loads in
 about 6 s on first use, then takes ~0.3–0.45 s per new image and ~15–50 ms per
@@ -460,14 +465,20 @@ is laid out like vars-gridview's, so moving between the two tools is easy:
 
 - **Toolbar** (and the File / Go menus): Open List..., Previous Page, a page
   number to jump to, Next Page.
-- **Above the grid:** the **Label** filter and the **Confidence** range
+- **Above the grid:** **Filter by label** and the **Confidence** range
   (**Clear filters** resets both), a line saying what the range hides, then
   the view row: Color-correct, Local contrast, Fix color fringes, Sharpen,
   Brightness, Contrast, **Reset view** and Tile size. Under the grid: the
   status line and the Verified/Unverified counter.
 - **Right:** above the image view, + Add New ROI, + Add ROI with SAM3,
-  Tighten Boxes, Pick White and Auto White; below it, every stored field of
-  the selected box (right-click a value to copy it) and its image.
+  Tighten Boxes, Pick White and Auto White; below it, the selected box's
+  details -- both labels, verified, confidence, size in pixels and aspect,
+  position, sharpness, track, animal (fixed camera), list note, which
+  embeddings it has -- and its image's: file and folder (and where it was
+  found, if it moved), size, how many detections it has and how many are
+  verified, the video, frame and time it came from, and the detector model
+  and run. Fields a database doesn't have are left out; right-click a value
+  to copy it.
 - **Bottom:** favourite labels (**★ SAVE FAVORITE** keeps the label in Class
   Label as a chip; clicking a chip labels the selection with it; right-click
   removes it), then QUIT, Zoom, Hide Verified / Hide Unverified, Sort by with
@@ -508,7 +519,7 @@ is laid out like vars-gridview's, so moving between the two tools is easy:
   class -- total, shown, hidden, % hidden, sortable by any column, with
   **Copy table** for a spreadsheet. Both follow the search, like the
   Verified counter, and ignore Hide verified/unverified.
-- **Label** (above the grid; type or pick a label, Enter) shows only ROIs whose *effective*
+- **Filter by label** (above the grid; type or pick a label, Enter) shows only ROIs whose *effective*
   label matches: the new label where one is set, otherwise the original
   label -- the same label the tile shows in bold. A row renamed from `trash`
   to `animal` is found by `animal`, not by `trash`. The dropdown lists exactly
@@ -554,14 +565,14 @@ is laid out like vars-gridview's, so moving between the two tools is easy:
 - **Open List...** (or `mbariml review DB --list FILE.csv`) shows just the
   boxes a CSV names, in its order: a `roi_index` column, and optionally a
   `suggested` or `note` column shown on each tile ("Polychaeta -> Actiniaria").
-  The Label filter works within the list, so one kind of fix at a time is filter, Ctrl+A,
+  Filter by label works within the list, so one kind of fix at a time is filter, Ctrl+A,
   type the label. Sort by sorts within the list too ("List order" is the
   file's order); By animal leaves the list. Right-click **Find similar** (or
   **...with same label**) ranks just the listed boxes, every page of the list;
   **Find similar in whole database** reaches past it, and Clear Similarity
   Sort comes back to the list. Close List (or Escape) goes back to the sort you had before.
 - **Search by ROI number:** type `354378`, `#354378` or several (`354378, 12345`)
-  into the Label filter to open just those boxes as a list, whatever their label or
+  into Filter by label to open just those boxes as a list, whatever their label or
   verified state (a label search, Hide verified/unverified and the confidence
   range are turned off so they show). Close List (or Escape) goes back.
 - **Sort by "Outliers in label"** goes label by label, the *least typical*

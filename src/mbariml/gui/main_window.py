@@ -342,7 +342,10 @@ class MainWindow(QMainWindow):
         # Optional SAM3 (see mbariml.gui.sam3_service). _sam3_unavailable is
         # the reason it can't be used (shown as the controls' tooltip), or
         # None; the model itself loads on first use, off the GUI thread.
+        # Without a model the controls stay clickable and ask where it is
+        # (_ensure_sam3).
         sam3_path = sam3_service.resolve_model_path(sam3_model)
+        self._sam3_model_path = sam3_path
         self._sam3_unavailable = sam3_service.unavailable(sam3_path)
         self._sam3 = sam3_service.Sam3(sam3_path) if self._sam3_unavailable is None else None
         self._sam3_add_active = False
@@ -372,7 +375,11 @@ class MainWindow(QMainWindow):
         self._confidence_timer = QTimer(self)
         self._confidence_timer.setSingleShot(True)
         self._confidence_timer.timeout.connect(self._on_confidence_filter_clicked)
-        self._info_columns: list[str] | None = None  # see _refresh_info_panel
+        # The details panels' view of this database, read once (_refresh_info_panel).
+        self._info_columns: list[str] | None = None
+        self._info_embedding_columns: list[str] = []
+        self._info_has_fixtures = False
+        self._info_run: tuple | None = None
 
         self.graphics_view = QGraphicsView()
         self.graphics_view.installEventFilter(self)
@@ -591,6 +598,8 @@ class MainWindow(QMainWindow):
         menu_bar = self.menuBar()
         file_menu = menu_bar.addMenu("&File")
         file_menu.addAction(self.open_list_action)
+        locate_sam3_action = file_menu.addAction("Locate SAM3 Model...")
+        locate_sam3_action.triggered.connect(self._locate_sam3_model)
         file_menu.addSeparator()
         file_menu.addAction(quit_action)
 
@@ -681,7 +690,7 @@ class MainWindow(QMainWindow):
         self.clear_search_button.setEnabled(bool(self.label_filter))
         self.clear_search_button.clicked.connect(self._on_clear_filters)
         layout.addWidget(_flow_row(
-            _group(QLabel("Label:"), self.search_combo),
+            _group(QLabel("Filter by label:"), self.search_combo),
             _group(QLabel("Confidence:"), self.confidence_slider, self.confidence_label),
             self.clear_search_button,
         ))
@@ -1083,36 +1092,112 @@ class MainWindow(QMainWindow):
             self._render_favorites()
 
     def _refresh_info_panel(self) -> None:
-        """The details panel under the image: the most recently selected
-        ROI's row (minus the crop and embeddings) and its image."""
+        """The details panels under the image, for the most recently
+        selected ROI: what's known about the box, and about its image.
+        Fields the database doesn't have (no confidence for a hand-drawn box,
+        no video for a still, no fixtures table) are left out."""
         selected = self.selection_model.selected
         if not selected:
             self.box_info_tree.set_data(None)
             self.image_info_tree.set_data(None)
             return
-        roi_index = selected[-1].roi_index
+        tile = selected[-1]
         cursor = self.conn.cursor()
         if self._info_columns is None:  # every column but the crop and the embeddings
             self._info_columns = [c for (c,) in cursor.execute(
                 "SELECT column_name FROM information_schema.columns WHERE table_name = 'predictions' "
                 "AND data_type <> 'BLOB' AND data_type NOT LIKE '%[]'"
             ).fetchall()]
+            embeddings = [c for c in EMBEDDING_COLUMNS.values() if db.has_column(self.conn, c)]
+            self._info_embedding_columns = embeddings
+            tables = {t for (t,) in cursor.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+            self._info_has_fixtures = "fixtures" in tables
+            self._info_run = cursor.execute(
+                "SELECT model_path, detected_at FROM run_info LIMIT 1"
+            ).fetchone() if "run_info" in tables else None
         columns = self._info_columns
+        present = [f"{c} IS NOT NULL" for c in self._info_embedding_columns]
         row = cursor.execute(
-            f"SELECT {', '.join(columns)} FROM predictions WHERE roi_index = ?", [roi_index]
+            f"SELECT {', '.join([*columns, *present])} FROM predictions WHERE roi_index = ?", [tile.roi_index]
         ).fetchone()
         if row is None:
-            self.box_info_tree.set_data(None)
+            self.box_info_tree.set_data({"ROI": f"#{tile.roi_index} is no longer in the database"})
             self.image_info_tree.set_data(None)
             return
-        record = {c: v for c, v in zip(columns, row, strict=True) if v is not None}
-        image_keys = ("image_name", "image_path", "video_path", "frame_number", "frame_time_s")
-        box = {k: v for k, v in record.items() if k not in image_keys}
-        for key in ("x_min", "y_min", "x_max", "y_max", "confidence", "sharpness"):
-            if isinstance(box.get(key), float):
-                box[key] = round(box[key], 3)
-        self.box_info_tree.set_data({"box": box})
-        self.image_info_tree.set_data({"image": {k: record[k] for k in image_keys if k in record}})
+        r = dict(zip(columns, row[: len(columns)], strict=True))
+        has_embedding = dict(zip(self._info_embedding_columns, row[len(columns):], strict=True))
+        self.box_info_tree.set_data(self._box_details(tile, r, has_embedding))
+        self.image_info_tree.set_data(self._image_details(r))
+
+    def _box_details(self, tile: RectWidget, r: dict, has_embedding: dict) -> dict:
+        def num(value, digits=3):
+            return f"{value:.{digits}f}" if isinstance(value, float) else value
+
+        x0, y0, x1, y1 = (r.get(k) for k in ("x_min", "y_min", "x_max", "y_max"))
+        box: dict = {
+            "Label": r.get("new_label") or "(none -- shows the original)",
+            "Original label (detector)": r.get("label"),
+            "Verified": "yes" if r.get("verified") else "no",
+            "Confidence": num(r.get("confidence")) if r.get("confidence") is not None else None,
+        }
+        if None not in (x0, y0, x1, y1):
+            w, h = x1 - x0, y1 - y0
+            box["Size"] = f"{w:.0f} x {h:.0f} px ({w * h:,.0f} px²)"
+            box["Aspect (w/h)"] = f"{w / h:.2f}" if h else None
+            box["Position (top left)"] = f"x {x0:.0f}, y {y0:.0f}"
+        box["Sharpness"] = num(r.get("sharpness"), 1)
+        if r.get("track_id") is not None:
+            box["Track"] = f"#{r['track_id']}" + (f", {r['track_length']} frames" if r.get("track_length") else "")
+        if self._info_has_fixtures:
+            fixture = self.conn.cursor().execute(
+                "SELECT fixture, typicality FROM fixtures WHERE roi_index = ?", [tile.roi_index]
+            ).fetchone()
+            if fixture is not None:
+                box["Animal (fixed camera)"] = f"#{fixture[0]}, typicality {fixture[1]:.2f}"
+        note = self._box_list_notes.get(tile.roi_index) if self._box_list is not None else None
+        if note:
+            box["List note"] = note
+        if has_embedding:
+            pretty = {"dinov3": "DINOv3", "bioclip2": "BioCLIP-2"}
+            names = {column: pretty.get(model, model) for model, column in EMBEDDING_COLUMNS.items()}
+            box["Embeddings"] = ", ".join(
+                f"{names.get(c, c)} {'yes' if done else 'not yet'}" for c, done in has_embedding.items()
+            )
+        box["Database id"] = r.get("id")
+        box = {k: v for k, v in box.items() if v is not None and v != ""}
+        return {f"ROI #{tile.roi_index}": box}
+
+    def _image_details(self, r: dict) -> dict:
+        path = r.get("image_path") or ""
+        image: dict = {
+            "File": r.get("image_name") or Path(path).name,
+            "Folder": str(Path(path).parent) if path else None,
+        }
+        found = self._roi_service.locate(path) if path else None
+        if found and found != path:
+            image["Found at (moved since import)"] = found
+        if self._detail_view.image_size is not None and path == self._current_detail_image_path:
+            w, h = self._detail_view.image_size
+            image["Size"] = f"{w} x {h} px"
+        count, verified = self.conn.cursor().execute(
+            "SELECT count(*), count(*) FILTER (WHERE verified = 1) FROM predictions WHERE image_path = ?", [path]
+        ).fetchone()
+        image["Detections on this image"] = f"{count:,} ({verified:,} verified)"
+        if r.get("video_path"):
+            video = {"File": Path(r["video_path"]).name, "Folder": str(Path(r["video_path"]).parent)}
+            if r.get("frame_number") is not None:
+                video["Frame"] = f"{r['frame_number']:,}"
+            if r.get("frame_time_s") is not None:
+                seconds = float(r["frame_time_s"])
+                video["Time"] = f"{int(seconds // 3600)}:{int(seconds % 3600 // 60):02d}:{seconds % 60:06.3f}"
+            image["Video"] = video
+        if self._info_run is not None:
+            model, detected_at = self._info_run
+            image["Detector"] = {"Model": Path(model).name if model else None,
+                                 "Run": f"{detected_at:%Y-%m-%d %H:%M}" if detected_at else None}
+            image["Detector"] = {k: v for k, v in image["Detector"].items() if v}
+        image = {k: v for k, v in image.items() if v not in (None, "", {})}
+        return {"Image": image}
 
     # -- Status / quick labels ------------------------------------------------
 
@@ -1196,6 +1281,7 @@ class MainWindow(QMainWindow):
             f"Page {self.current_page + 1}/{self.total_pages} | {total} shown | {selected} selected"
             f"{filter_text}{confidence_text}{mode_text}{capped_text}"
         )
+        self._refresh_info_panel()  # the selection or its labels may have changed
         self._refresh_verified_count_label()
         # Keep the spinbox showing the page we're actually on, without
         # re-triggering a jump (it only acts on an explicit Enter/click).
@@ -1965,7 +2051,6 @@ class MainWindow(QMainWindow):
     @Slot(list)
     def _on_selection_changed(self, selected: list[RectWidget]) -> None:
         self._selection.update_widget_selection_flags(selected)
-        self._refresh_info_panel()
         self._refresh_open_video_button()
         self.update_status_bar()
         # Recolor only -- see the comment in _on_rect_clicked's "same image"
@@ -2016,7 +2101,7 @@ class MainWindow(QMainWindow):
         self._detail_shown_bc = shown_bc
         if with_boxes:
             self._current_detail_image_path = image_path
-            self._show_boxes_for(image_path)
+            self._show_boxes_for(image_path)  # refreshes the details too: the image's size is known now
 
     @Slot(tuple)
     def _on_frame_failed(self, err: tuple) -> None:
@@ -2466,15 +2551,55 @@ class MainWindow(QMainWindow):
 
     def _set_sam3_controls_enabled(self, reason: str | None) -> None:
         """Enable the SAM3 controls, or grey them out with *reason* -- why
-        SAM3 can't be used -- as their tooltip."""
+        SAM3 can't be used -- as their tooltip. A missing model file doesn't
+        grey them out: clicking one asks where sam3.pt is (_ensure_sam3)."""
+        locate = reason is not None and sam3_service.model_missing(self._sam3_model_path)
         for button in (self.sam3_add_button, self.sam3_tighten_button):
-            button.setEnabled(reason is None)
+            button.setEnabled(reason is None or locate)
+        if locate:
+            reason = "SAM3's model (sam3.pt) wasn't found -- click to locate it."
         self.sam3_add_button.setToolTip(
             reason or "Click an object on the image: SAM3 draws its box. Tab picks the size, type the label, Enter."
         )
         self.sam3_tighten_button.setToolTip(
             reason or "SAM3 refits every box on the shown image. You see its boxes before anything is saved."
         )
+
+    def _ensure_sam3(self) -> bool:
+        """True when SAM3 can be used; otherwise say why -- and, when only
+        its model file is missing, offer to locate it."""
+        if self._sam3 is not None:
+            return True
+        if sam3_service.model_missing(self._sam3_model_path):
+            return self._locate_sam3_model()
+        QMessageBox.warning(self, "SAM3 Unavailable", f"{self._sam3_unavailable}\n\nReview works as usual without it.")
+        return False
+
+    def _locate_sam3_model(self) -> bool:
+        """Ask for sam3.pt; on a usable one, switch to it and remember it.
+        True if SAM3 can be used now."""
+        start = str(Path(self._sam3_model_path).parent) if self._sam3_model_path else str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Locate SAM3's model (sam3.pt)", start, "SAM3 model (*.pt);;All files (*)"
+        )
+        if not path:
+            return self._sam3 is not None
+        reason = sam3_service.unavailable(path)
+        if reason is not None:
+            QMessageBox.warning(self, "SAM3 Unavailable", reason)
+            return self._sam3 is not None
+        if self._sam3_add_active:
+            self.sam3_add_button.setChecked(False)
+        self._sam3_point_request += 1
+        self._sam3_tighten_request += 1
+        sam3_service.remember_model_path(path)
+        self._sam3_model_path = path
+        self._sam3 = sam3_service.Sam3(path)
+        self._sam3_unavailable = None
+        self._set_sam3_controls_enabled(None)
+        self._rebuild_detail_boxes()  # adds "Tighten with SAM3" to the box menus
+        self.status_label.setText(f"SAM3 model: {path} (loads on first use, about 10 s).")
+        return True
 
     def _run_sam3(self, fn, on_result, *args) -> None:
         worker = Worker(fn, *args)
@@ -2489,9 +2614,11 @@ class MainWindow(QMainWindow):
 
     @Slot(tuple)
     def _on_sam3_error(self, err: tuple) -> None:
-        """A SAM3 call failed. If the model never loaded, SAM3 is off for the
-        rest of the session -- controls greyed out, the reason as their
-        tooltip -- and review carries on exactly as without it."""
+        """A SAM3 call failed. If the model didn't load, say why and leave
+        SAM3 ready to try again on the next click -- the cause (memory, a bad
+        file) may be fixed meanwhile -- or to locate another sam3.pt; review
+        carries on as usual either way. It used to turn SAM3 off for the rest
+        of the session after one failed load."""
         if self._closing:
             return
         logger.error("SAM3 failed: %s\n%s", err[1], err[2])
@@ -2500,14 +2627,21 @@ class MainWindow(QMainWindow):
         self._sam3_tighten_request += 1
         self._detail_view.clear_preview()
         if self._sam3 is not None and not self._sam3.loaded:
-            reason = f"SAM3 could not be loaded: {err[0].__name__}: {err[1]}"
-            self._sam3 = None
-            self._sam3_unavailable = reason
+            self._sam3.reset()
             if self._sam3_add_active:
                 self.sam3_add_button.setChecked(False)
-            self._set_sam3_controls_enabled(reason)
-            self._rebuild_detail_boxes()  # drops "Tighten with SAM3" from the box menus
-            QMessageBox.warning(self, "SAM3 Unavailable", f"{reason}\n\nReview works as usual without it.")
+            self.sam3_tighten_button.setEnabled(True)
+            self.update_status_bar()
+            box = QMessageBox(QMessageBox.Icon.Warning, "SAM3 Didn't Load",
+                              f"SAM3 could not be loaded from {self._sam3.model_path}:\n"
+                              f"{err[0].__name__}: {err[1]}\n\n"
+                              "Click a SAM3 button to try again, or locate another sam3.pt. "
+                              "Review works as usual meanwhile.", parent=self)
+            locate = box.addButton("Locate sam3.pt...", QMessageBox.ButtonRole.ActionRole)
+            box.addButton(QMessageBox.StandardButton.Ok)
+            box.exec()
+            if box.clickedButton() is locate:
+                self._locate_sam3_model()
         else:
             self.sam3_tighten_button.setEnabled(self._sam3 is not None)
             self.status_label.setText(f"SAM3 failed: {err[1]} -- see log.")
@@ -2516,6 +2650,11 @@ class MainWindow(QMainWindow):
         """"Add ROI with SAM3": while on, a click on the image asks SAM3 for
         the object's box (see _on_sam3_point_clicked). Exclusive with "Add
         New ROI". The model loads the first time this is turned on."""
+        if checked and not self._ensure_sam3():
+            self.sam3_add_button.blockSignals(True)
+            self.sam3_add_button.setChecked(False)
+            self.sam3_add_button.blockSignals(False)
+            return
         if checked and not self._require_image_for(self.sam3_add_button):
             return
         if checked and self._add_new_active:
@@ -2538,6 +2677,8 @@ class MainWindow(QMainWindow):
 
     @Slot(object)
     def _on_sam3_loaded(self, _result) -> None:
+        if self._sam3 is not None:  # next time it's found without asking
+            sam3_service.remember_model_path(self._sam3.model_path)
         if self._sam3_add_active and self.status_label.text().startswith("Loading SAM3"):
             self.status_label.setText("SAM3 ready: click an object on the image panel above.")
 
@@ -2607,6 +2748,8 @@ class MainWindow(QMainWindow):
         verified or not. It used to skip verified boxes, which made it do
         nothing on an imported dataset (imports are verified by default);
         the preview and Yes/No before anything is written is the safeguard."""
+        if not self._ensure_sam3():
+            return
         if self._current_detail_image_path is None:
             QMessageBox.information(self, "No Image Shown",
                                     "Select an ROI first so its source image is shown in the panel above.")

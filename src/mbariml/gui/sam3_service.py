@@ -21,10 +21,18 @@ Setup, once:
                              then `hf auth login`
   mbariml review DB          finds it there by itself
 
-:func:`resolve_model_path` picks the model: ``--sam3-model``, else
-``$MBARIML_SAM3_MODEL``, else ``sam3.pt`` in the local Hugging Face cache (a
-file lookup, no network). ``mbariml sam3 check`` reports which one it found,
-or what is missing.
+:func:`resolve_model` picks the model, the first of these that exists:
+``--sam3-model``, ``$MBARIML_SAM3_MODEL``, ``$SAM3_MODEL`` (what the
+stand-alone tightening script reads), the model review last loaded or was
+pointed at (File > Locate SAM3 Model..., remembered in review's settings), and
+``sam3.pt`` in the local Hugging Face cache (a file lookup, no network).
+``mbariml sam3 check`` reports which one it found, or what is missing.
+
+Without a model, review's SAM3 buttons stay clickable and offer to locate
+``sam3.pt``, rather than greying out with the reason only in a tooltip --
+which is how SAM3 went unused for weeks after the Hugging Face cache was
+cleared. A model that fails to load can be retried (or another located)
+without restarting review.
 
 Ultralytics' CLIP has to be checked for up front: when it's missing,
 Ultralytics tries to ``pip install`` it from GitHub in the middle of loading
@@ -51,6 +59,10 @@ from mbariml.logging_utils import get_logger
 logger = get_logger(__name__)
 
 MODEL_ENV_VAR = "MBARIML_SAM3_MODEL"
+OTHER_ENV_VARS = ("SAM3_MODEL",)  # the stand-alone sam3_box_tightening_script.py's
+# Where review keeps the model it last loaded (QSettings, as the rest of
+# review's settings -- see main_window).
+SETTINGS_ORG, SETTINGS_APP, SETTINGS_KEY = "MBARI", "mbariml review", "sam3/model_path"
 CLIP_INSTALL = "pip install -e \".[sam3]\" (from the mbari-ml checkout), or pip install git+https://github.com/ultralytics/CLIP.git"
 HF_REPO = "facebook/sam3"
 HF_FILENAME = "sam3.pt"
@@ -68,10 +80,48 @@ class Candidate:
     kind: str  # 'point' | 'box'
 
 
+def resolve_model(model_path: str | None) -> tuple[str | None, str | None]:
+    """``(path, where it came from)`` for the model to use -- the first that
+    exists of --sam3-model, $MBARIML_SAM3_MODEL, $SAM3_MODEL, the model
+    review remembered, and the Hugging Face cache -- or, when none exists,
+    the first one named at all (so the error says which), else (None, None).
+    """
+    candidates = [(model_path, "--sam3-model"), (os.environ.get(MODEL_ENV_VAR), f"${MODEL_ENV_VAR}")]
+    candidates += [(os.environ.get(name), f"${name}") for name in OTHER_ENV_VARS]
+    candidates += [(remembered_model_path(), "remembered by review"), (cached_model_path(), "Hugging Face cache")]
+    named = [(str(Path(p).expanduser()), source) for p, source in candidates if p]
+    for path, source in named:
+        if Path(path).is_file():
+            return path, source
+    return named[0] if named else (None, None)
+
+
 def resolve_model_path(model_path: str | None) -> str | None:
-    """The ``--sam3-model`` option, else ``$MBARIML_SAM3_MODEL``, else the copy
-    ``mbariml sam3 download`` put in the Hugging Face cache, else None."""
-    return model_path or os.environ.get(MODEL_ENV_VAR) or cached_model_path()
+    """The path :func:`resolve_model` picks, or None."""
+    return resolve_model(model_path)[0]
+
+
+def remembered_model_path() -> str | None:
+    """The model review last loaded or was pointed at, if any."""
+    try:
+        from PySide6.QtCore import QSettings
+    except ImportError:
+        return None
+    value = QSettings(SETTINGS_ORG, SETTINGS_APP).value(SETTINGS_KEY)
+    return str(value) if value else None
+
+
+def remember_model_path(path: str) -> None:
+    """Keep *path* for next time (see remembered_model_path)."""
+    from PySide6.QtCore import QSettings
+
+    QSettings(SETTINGS_ORG, SETTINGS_APP).setValue(SETTINGS_KEY, str(path))
+
+
+def model_missing(model_path: str | None) -> bool:
+    """True when the reason SAM3 can't be used is only that its model file
+    wasn't found -- which review can fix by asking where it is."""
+    return not model_path or not Path(model_path).is_file()
 
 
 def cached_model_path() -> str | None:
@@ -105,8 +155,9 @@ def unavailable(model_path: str | None) -> str | None:
     """Why SAM3 can't be used, or None if it looks usable. Cheap: no imports
     of torch or Ultralytics, just file checks -- safe to call at startup."""
     if not model_path:
-        return (f"No SAM3 model: run `mbariml sam3 download` once, or start review with "
-                f"--sam3-model /path/to/sam3.pt (or set {MODEL_ENV_VAR}).")
+        return ("No SAM3 model found: in review, File > Locate SAM3 Model... (or click a SAM3 button) and "
+                f"pick sam3.pt; or start review with --sam3-model /path/to/sam3.pt (or set {MODEL_ENV_VAR}); "
+                "or run `mbariml sam3 download` once.")
     if not Path(model_path).is_file():
         return f"SAM3 model not found: {model_path}"
     spec = importlib.util.find_spec("clip")
@@ -153,6 +204,18 @@ def judge_tightening(old: Box, new: Box) -> str:
     return "tighter"
 
 
+def _half_precision(device: str) -> dict:
+    """FP16 off the CPU, in whichever form this Ultralytics takes: recent
+    versions replace ``half`` (deprecated, to be removed) with ``quantize``."""
+    if device == "cpu":
+        return {}
+    try:
+        from ultralytics.cfg import DEFAULT_CFG_DICT
+    except ImportError:
+        return {"half": True}
+    return {"quantize": 16} if "quantize" in DEFAULT_CFG_DICT else {"half": True}
+
+
 class Sam3:
     """SAM3's interactive predictor, loaded once and shared; thread-safe.
 
@@ -176,6 +239,12 @@ class Sam3:
         with self._lock:
             self._load()
 
+    def reset(self) -> None:
+        """Forget a failed load, so the next call tries again (after the
+        cause -- memory, another model file -- may have been dealt with)."""
+        with self._lock:
+            self._load_error = None
+
     def _load(self) -> None:
         if self._pr is not None:
             return
@@ -194,8 +263,8 @@ class Sam3:
 
         device = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
         logger.info("Loading SAM3 from %s on %s", self.model_path, device)
-        pr = SAM3Predictor(overrides=dict(model=self.model_path, device=device, half=device != "cpu",
-                                          imgsz=1008, conf=0.0, verbose=False, save=False))
+        pr = SAM3Predictor(overrides=dict(model=self.model_path, device=device, imgsz=1008, conf=0.0,
+                                          verbose=False, save=False, **_half_precision(device)))
         pr.setup_model(verbose=False)
         # The first prompt compiles kernels (~1.5 s): pay it here, not on the first click.
         dummy = np.zeros((256, 256, 3), np.uint8)
@@ -302,5 +371,6 @@ class Sam3:
             return None
         return float(bx0), float(by0), float(bx1), float(by1)
 
-__all__ = ["Sam3", "Candidate", "Box", "MODEL_ENV_VAR", "HF_REPO", "HF_FILENAME", "resolve_model_path",
+__all__ = ["Sam3", "Candidate", "Box", "MODEL_ENV_VAR", "HF_REPO", "HF_FILENAME", "resolve_model",
+           "resolve_model_path", "remembered_model_path", "remember_model_path", "model_missing",
            "cached_model_path", "download_model", "unavailable", "judge_tightening", "iou"]

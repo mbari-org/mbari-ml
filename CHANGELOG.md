@@ -69,6 +69,33 @@ to find and fix a box an outlier report names. A label search, Hide
 verified/unverified or a confidence range would hide it, so they're turned off
 and the status line says so; numbers no longer in the database are named.
 
+**SAM3 in review is found, and stays usable.** It had silently stopped
+working: review found its model only through `--sam3-model`,
+`$MBARIML_SAM3_MODEL` or the Hugging Face cache, and with none of those (e.g.
+after the cache was cleared) greyed the SAM3 buttons out, the reason only in a
+tooltip -- while a working `sam3.pt` sat elsewhere on disk. Now:
+- the buttons stay clickable and ask where `sam3.pt` is (also File > Locate
+  SAM3 Model...); the model review loads is remembered for next time;
+- `$SAM3_MODEL`, which the stand-alone tightening script reads, is checked
+  too, and the first location that exists wins, so a stale variable doesn't
+  hide a good model elsewhere (`mbariml sam3 check` reports the same order);
+- a model that fails to load no longer switches SAM3 off for the session: the
+  next click tries again, or another `sam3.pt` can be located;
+- FP16 is asked for as `quantize=16` where Ultralytics has it (`half`, used
+  before, is deprecated and due to be removed, which would break loading).
+Checked end to end in the review window on a Greek frame: model located and
+loaded with Tighten Boxes in 6 s, a click found the object (score 0.95) and
+opened the box picker, and a broken model file reported its error and left
+SAM3 ready to retry.
+
+**Details panels and "Filter by label".** The panels under the image show what
+matters about the selected box and its image -- both labels, verified,
+confidence, size and aspect, position, sharpness, track, animal, list note and
+which embeddings it has; the image's file and folder (and where it was found if
+it moved), size, detections on it and how many are verified, video, frame and
+time, and the detector model and run -- leaving out what a database doesn't
+have. The filter above the grid reads "Filter by label".
+
 **`review` refuses a database that isn't there.** Given a path with no
 database at it, `review` created an empty one -- and any missing folders --
 and opened an empty window, so a moved or mistyped database looked like one

@@ -11,8 +11,6 @@ hand-placing ``sam3.pt`` and pointing review at it:
 
 from __future__ import annotations
 
-import os
-
 import typer
 
 from mbariml.gui import sam3_service
@@ -42,19 +40,13 @@ def check(
 ) -> None:
     """Show which SAM3 model `mbariml review` would use, or what's missing.
 
-    Looks where review looks: --sam3-model, then $MBARIML_SAM3_MODEL, then the
-    Hugging Face cache (from `mbariml sam3 download`). Only checks files and
-    packages; does not load the model. Exits 1 if SAM3 isn't usable.
+    Looks where review looks, and takes the first that exists: --sam3-model,
+    $MBARIML_SAM3_MODEL, $SAM3_MODEL, the model review remembered (File >
+    Locate SAM3 Model...), then the Hugging Face cache (from `mbariml sam3
+    download`). Only checks files and packages; does not load the model. Exits
+    1 if SAM3 isn't usable.
     """
-    path = sam3_service.resolve_model_path(sam3_model)
-    if sam3_model:
-        source = "--sam3-model"
-    elif path and path == os.environ.get(sam3_service.MODEL_ENV_VAR):
-        source = f"${sam3_service.MODEL_ENV_VAR}"
-    elif path:
-        source = "Hugging Face cache"
-    else:
-        source = None
+    path, source = sam3_service.resolve_model(sam3_model)
     typer.echo(f"SAM3 model: {path} ({source})" if path else "SAM3 model: none found")
     if not _report(path):
         raise typer.Exit(1)
