@@ -72,6 +72,7 @@ from mbariml.gui import annotation_service, query_service, sam3_service
 from mbariml.gui.combo_completion import complete_inline
 from mbariml.gui.confidence_dialog import ConfidenceHiddenDialog, summarize as summarize_hidden
 from mbariml.gui.detail_view import DetailView
+from mbariml.gui.display_adjust import brightness_contrast
 from mbariml.gui.mosaic_view import MosaicView, MosaicVisibilityFilters
 from mbariml.gui.range_slider import RangeSlider
 from mbariml.gui.rect_widget import RectWidget
@@ -248,6 +249,21 @@ DARK_STYLESHEET = f"""
 """
 
 
+def _frame_for_display(roi_service: RoiService, image_path: str, brightness: int, contrast: float,
+                       generation: int, with_boxes: bool):
+    """Worker body for the image view: the full frame as shown -- colour-
+    corrected (with the whole frame's measurement) and brightness/contrast-
+    adjusted, as vars-gridview's image view. Fringes and Sharpen are
+    tile-scale and left out. Reading and correcting a large frame takes
+    hundreds of ms, so it isn't done on the GUI thread. The frame
+    ``fetch_full_image`` caches stays the original pixels (box edits re-crop
+    from it); this returns a new array when anything is applied."""
+    image = roi_service.fetch_full_image(image_path)
+    if image is not None:
+        image = brightness_contrast(roi_service.correct_for_display(image, image_path), brightness, contrast)
+    return generation, image_path, image, with_boxes, (brightness, contrast)
+
+
 def _wrap_without_widening(label: QLabel) -> None:
     """For a label whose text changes as you work (status line, counts).
 
@@ -386,6 +402,12 @@ class MainWindow(QMainWindow):
         # shown image (not just this page's rows -- see fetch_rois_for_image),
         # plus which one is highlighted when it isn't also a loaded grid tile.
         self._current_detail_image_path: str | None = None
+        # The image view loads frames on a worker (_frame_for_display): the
+        # frame being loaded, a counter that drops overtaken loads, and the
+        # brightness/contrast the shown frame was rendered with.
+        self._detail_loading_path: str | None = None
+        self._detail_generation = 0
+        self._detail_shown_bc: tuple[int, float] | None = None
         self._frame_rois: list[query_service.FrameRoi] = []
         self._frame_roi_total: int = 0
         self._detail_only_active_roi_index: int | None = None
@@ -1437,7 +1459,11 @@ class MainWindow(QMainWindow):
     def _apply_display_adjustment(self) -> None:
         contrast = self._contrast_percent / 100.0
         for rect_widget in self._rect_widgets:
+            # Cheap: tiles re-render when painted, so only those on screen do.
             rect_widget.set_display_adjustment(self._brightness, contrast, self._sharpen)
+        # Brightness/contrast apply to the image view too (Sharpen doesn't).
+        if self._detail_shown_bc is not None and self._detail_shown_bc != (self._brightness, contrast):
+            self._refresh_detail_display()
 
     @staticmethod
     def _confidence_text(low: int, high: int) -> str:
@@ -1578,16 +1604,9 @@ class MainWindow(QMainWindow):
         # Brightness/contrast still apply on top, in getpic.
         self._unloaded_tiles = set(self._rect_widgets)
         self._load_shown_tiles()
-
-        if self._current_detail_image_path is not None:
-            image = self._roi_service.fetch_full_image(self._current_detail_image_path)
-            if image is not None:
-                # Same path as what's shown, so show_image keeps the zoom/pan;
-                # the box overlays are separate items and stay as they are.
-                self._detail_view.show_image(
-                    self._current_detail_image_path,
-                    self._roi_service.correct_for_display(image, self._current_detail_image_path),
-                )
+        # Same path as what's shown, so show_image keeps the zoom/pan; the
+        # box overlays are separate items and stay as they are.
+        self._refresh_detail_display()
 
     def _on_local_contrast_changed(self, value: int) -> None:
         self._local_contrast = value / 2
@@ -1678,7 +1697,9 @@ class MainWindow(QMainWindow):
             self._selection.select(rect_widget, clear=True)
 
         self._detail_only_active_roi_index = None
-        if rect_widget.row.image_path != self._current_detail_image_path:
+        if rect_widget.row.image_path == self._detail_loading_path:
+            pass  # its boxes are drawn for the selection as it is when the frame arrives
+        elif rect_widget.row.image_path != self._current_detail_image_path:
             self._show_image_and_boxes(rect_widget.row.image_path)
         else:
             # Same image already shown (e.g. selecting a different detection
@@ -1705,17 +1726,57 @@ class MainWindow(QMainWindow):
     def _show_image_and_boxes(self, image_path: str) -> None:
         """Show the full image, then overlay every detection on it as an
         editable box -- not just the current mosaic page's rows, since other
-        detections on the same frame may be sorted onto a different page."""
-        image = self._roi_service.fetch_full_image(image_path)
+        detections on the same frame may be sorted onto a different page.
+        The frame is read and adjusted on a worker (_frame_for_display); the
+        image and its boxes appear together when it's ready."""
+        self._detail_loading_path = image_path
+        self._start_frame_worker(image_path, with_boxes=True)
+
+    def _refresh_detail_display(self) -> None:
+        """Re-render the shown frame after a view setting changed (colour
+        correction, local contrast, a white, brightness/contrast), keeping
+        its zoom, pan and boxes. A frame still loading is loaded again, so it
+        arrives with the new settings."""
+        if self._detail_loading_path is not None:
+            self._show_image_and_boxes(self._detail_loading_path)
+        elif self._current_detail_image_path is not None:
+            self._start_frame_worker(self._current_detail_image_path, with_boxes=False)
+
+    def _start_frame_worker(self, image_path: str, with_boxes: bool) -> None:
+        self._detail_generation += 1
+        worker = Worker(
+            _frame_for_display, self._roi_service, image_path, self._brightness,
+            self._contrast_percent / 100.0, self._detail_generation, with_boxes,
+        )
+        worker.signals.result.connect(self._on_frame_ready)
+        worker.signals.error.connect(self._on_frame_failed)
+        self._start_worker(worker)
+
+    @Slot(object)
+    def _on_frame_ready(self, payload) -> None:
+        generation, image_path, image, with_boxes, shown_bc = payload
+        if generation != self._detail_generation:
+            return  # another frame was asked for, or the settings changed
+        self._detail_loading_path = None
         if image is None:
             logger.warning("Image not found: %s", image_path)
             return
+        # Display only: the cached frame stays the original pixels, which is
+        # what box edits re-crop from.
+        self._detail_view.show_image(image_path, image)
+        self._detail_shown_bc = shown_bc
+        if with_boxes:
+            self._current_detail_image_path = image_path
+            self._show_boxes_for(image_path)
 
-        # Display only (when colour correction is on): `image` itself stays
-        # the original pixels, which is what box edits re-crop from.
-        self._detail_view.show_image(image_path, self._roi_service.correct_for_display(image, image_path))
-        self._current_detail_image_path = image_path
+    @Slot(tuple)
+    def _on_frame_failed(self, err: tuple) -> None:
+        self._detail_loading_path = None
+        logger.error("Could not show the frame: %s", err[1] if len(err) > 1 else err)
 
+    def _show_boxes_for(self, image_path: str) -> None:
+        """Every detection on the shown frame, as editable boxes (capped at
+        MAX_DETAIL_BOXES, the selected ones always kept)."""
         all_frame_rois = query_service.fetch_rois_for_image(self.conn, image_path)
         self._frame_roi_total = len(all_frame_rois)
         if len(all_frame_rois) > MAX_DETAIL_BOXES:

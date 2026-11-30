@@ -43,7 +43,6 @@ class RoiService:
         # Display-only colour correction (mbariml.gui.colour.Corrector), or
         # None when it's off. See correct_for_display.
         self._corrector = None
-        self._correct_lock = threading.Lock()
         self._fix_fringes = False  # see fringes_fixed_for_display
 
     def decode_roi(self, roi_blob: bytes | None) -> np.ndarray:
@@ -107,7 +106,7 @@ class RoiService:
         Safe to call from a worker thread."""
         if not self._fix_fringes or bgr is None:
             return bgr
-        from mbariml.gui.fringes import fix_fringes
+        from mbariml.gui.display_adjust import fix_fringes
 
         return fix_fringes(bgr)
 
@@ -121,19 +120,15 @@ class RoiService:
         frame it came from: the correction is measured on that whole frame,
         so a crop keeps its colour relative to its surroundings.
 
-        Safe to call from a worker thread. The (cached) per-image measurement
-        runs outside the lock so tile workers measure in parallel; ``apply``
-        itself is serialized because it uses one shared CLAHE object, and
-        OpenCV's CLAHE keeps scratch buffers on the object -- not
-        thread-safe.
+        Safe to call from several worker threads at once: the correction
+        (``display_adjust.ColourCorrector``) makes a CLAHE object per call --
+        OpenCV's keeps scratch buffers on the object, so one can't be
+        shared -- and caches its lookup tables under a lock.
         """
         corrector = self._corrector
         if corrector is None or bgr is None:
             return bgr
-        image_path = self.locate(image_path)
-        corrector.params_for(image_path)
-        with self._correct_lock:
-            return corrector.apply(bgr, image_path)
+        return corrector.apply(bgr, self.locate(image_path))
 
     def invalidate(self, image_path: str | None = None) -> None:
         """Drop one cached image, or every cached image if *image_path* is None."""

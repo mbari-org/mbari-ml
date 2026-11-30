@@ -51,6 +51,12 @@ own DuckDB-native services (`query_service.py`, `roi_service.py`,
 `annotation_service.py`); see the module docstrings in `src/mbariml/gui/`
 for exactly what was ported, trimmed, rewritten, or dropped.
 
+`src/mbariml/gui/display_adjust.py` (display-only colour correction, colour
+fringe removal, sharpening and brightness/contrast) is a verbatim copy of
+vars-gridview's `src/vars_gridview/lib/vision/display_adjust.py`, kept
+identical so both tools display images the same way. Its algorithms were
+developed in mbariml's review GUI and ported to vars-gridview first.
+
 vars-gridview is distributed under the MIT License:
 
 ```

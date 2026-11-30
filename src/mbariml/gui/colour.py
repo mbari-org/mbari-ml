@@ -71,7 +71,13 @@ the sharpening adds crunch.
 
 Steps 1-3 reduce to lookup tables -- red from a 256x256 table over (red,
 green), green and blue from 1-D tables -- so ``apply`` costs about what the
-old per-channel LUT did. Because the correction comes from the whole image, a
+old per-channel LUT did. The maths lives in ``mbariml.gui.display_adjust``,
+a verbatim copy of vars-gridview's ``lib/vision/display_adjust.py`` so the
+two review tools correct identically (keep them identical); its
+``ColourCorrector`` also caches the tables per measurement (tiles from one
+frame share one set) and is safe to call from several tile workers at once.
+This module adds what gridview doesn't have: measuring from the source image
+on disk, and picked whites. Because the correction comes from the whole image, a
 crop keeps its own colour relative to its surroundings. Per-image corrections
 are kept in memory for the session only: measuring is ~3 ms an image, done on
 the tile workers as tiles load (about 1 s for a 400-frame database, 3 s for
@@ -91,22 +97,22 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from mbariml.gui import display_adjust
+from mbariml.gui.display_adjust import (  # noqa: F401 -- re-exported settings
+    MAX_CONTRAST_GAIN,
+    SATURATION,
+    TOP,
+    WARM,
+    WB_STRENGTH,
+)
 from mbariml.logging_utils import get_logger
 
 logger = get_logger(__name__)
 
-WB_STRENGTH = 0.85
-WARM = np.array([0.92, 1.0, 1.04], np.float32)  # BGR gains on top of gray-world
-TOP = 0.92  # where the brightest 0.5% lands after the contrast stretch
-MAX_CONTRAST_GAIN = 3.0
-SATURATION = 1.15
 WHITE_SUFFIX = "_white.json"
 WHITE_PATCH = 3  # a picked white is the median of the (2n+1)^2 full-resolution pixels around the click
-_LUMA = np.array([0.114, 0.587, 0.299], np.float32)  # BGR
-
-
-def _compensate_red(red: np.ndarray, green: np.ndarray, k: float) -> np.ndarray:
-    return red + k * (1.0 - red) * green
+_compensate_red = display_adjust._compensate_red
+_LUMA = display_adjust._LUMA
 
 
 def measure(image_path: str) -> np.ndarray | None:
@@ -122,21 +128,17 @@ def measure_pixels(bgr: np.ndarray, white: dict | None = None) -> np.ndarray:
     """``measure`` on pixels already decoded, downscaled to <= 256 px a side.
     With *white* (see ``Corrector.set_white``), its red compensation and gains
     are used instead of this image's own estimate."""
+    if white is None:
+        return display_adjust.measure_pixels(bgr)
     scale = 256 / max(bgr.shape[:2])
     small = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else bgr
     f = small.reshape(-1, 3).astype(np.float32) / 255.0
     keep = (f.max(1) < 0.98) & (f.mean(1) > 0.02)
     if keep.sum() > 100:
         f = f[keep]
-    if white is None:
-        mean = f.mean(0)
-        k = max(0.0, float(mean[1] - mean[2]))
-        f[:, 2] = _compensate_red(f[:, 2], f[:, 1], k)
-        m = f.mean(0)
-        gains = np.clip((m.mean() / np.maximum(m, 1e-4)) ** WB_STRENGTH, 0.5, 3.0) * WARM
-    else:
-        k, gains = float(white["k"]), np.array(white["gains"], np.float32)
-        f[:, 2] = _compensate_red(f[:, 2], f[:, 1], k)
+    k, gains = float(white["k"]), np.array(white["gains"], np.float32)
+    f[:, 2] = _compensate_red(f[:, 2], f[:, 1], k)
+    # Same tone step as display_adjust.measure_pixels, on the picked gains.
     lum = (f * gains) @ _LUMA
     lo, hi = np.percentile(lum, [0.5, 99.5])
     scale = min(TOP / max(hi - lo, 1e-3), MAX_CONTRAST_GAIN)
@@ -146,24 +148,12 @@ def measure_pixels(bgr: np.ndarray, white: dict | None = None) -> np.ndarray:
     return np.array([k, *gains, lo, scale, gamma], np.float32)
 
 
-def _tone(x: np.ndarray, lo: float, scale: float, gamma: float) -> np.ndarray:
-    return (np.clip((x - lo) * scale, 0.0, 1.0) ** gamma * 255.0 + 0.5).astype(np.uint8)
-
-
-def _luts(p: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(blue (256,), green (256,), red (256*256,) indexed red*256 + green)."""
-    k, gb, gg, gr, lo, scale, gamma = (float(v) for v in p)
-    x = np.arange(256, dtype=np.float32) / 255.0
-    red = _compensate_red(x[:, None], x[None, :], k) * gr
-    return (_tone(x * gb, lo, scale, gamma), _tone(x * gg, lo, scale, gamma),
-            _tone(red, lo, scale, gamma).reshape(-1))
-
-
 class Corrector:
     def __init__(self, white_path: str | Path | None = None):
         self.white_path = Path(white_path) if white_path else None
         self.params: dict[str, np.ndarray] = {}  # automatic, per image
-        self._clahe = None  # see set_local_contrast; None is off
+        # Lookup tables, CLAHE and saturation (thread-safe; see display_adjust).
+        self._engine = display_adjust.ColourCorrector()
         self._unreadable: set[str] = set()  # not retried: imread would warn on every tile
         # Picked whites, by source (see source_of), and the per-image
         # parameters they give -- in memory only, keyed by the pick too so a
@@ -187,7 +177,7 @@ class Corrector:
 
     def set_local_contrast(self, clip: float) -> None:
         """CLAHE clip limit on what's shown; 0 turns it off."""
-        self._clahe = cv2.createCLAHE(clipLimit=clip, tileGridSize=(8, 8)) if clip > 0 else None
+        self._engine.set_local_contrast(clip)
 
     def white_for(self, image_path: str) -> dict | None:
         return self.whites.get(self.source_of(image_path))
@@ -265,20 +255,12 @@ class Corrector:
         return p
 
     def apply(self, bgr: np.ndarray, image_path: str) -> np.ndarray:
+        """*bgr* (a crop of, or the whole of, the image at *image_path*)
+        corrected with that whole image's measurement. Safe to call from
+        several worker threads at once."""
         if bgr is None or bgr.size == 0:
             return bgr
         p = self.params_for(image_path)
         if p is None:
             p = measure_pixels(bgr, self.white_for(image_path))
-        lut_b, lut_g, lut_r = _luts(p)
-        b, g, r = cv2.split(bgr)
-        red = np.take(lut_r, (r.astype(np.intp) << 8) | g)
-        out = cv2.merge([cv2.LUT(b, lut_b), cv2.LUT(g, lut_g), red])
-        clahe = self._clahe
-        if clahe is not None:
-            lab = cv2.cvtColor(out, cv2.COLOR_BGR2LAB)
-            lab[..., 0] = clahe.apply(lab[..., 0])
-            out = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
-        hsv = cv2.cvtColor(out, cv2.COLOR_BGR2HSV)
-        hsv[..., 1] = cv2.convertScaleAbs(hsv[..., 1], alpha=SATURATION)
-        return cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+        return self._engine.apply(bgr, params=p)

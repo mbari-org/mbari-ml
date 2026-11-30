@@ -69,6 +69,32 @@ to find and fix a box an outlier report names. A label search, Hide
 verified/unverified or a confidence range would hide it, so they're turned off
 and the status line says so; numbers no longer in the database are named.
 
+**Review display shares vars-gridview's code, and slider changes stay off the
+GUI thread.** Colour correction, Fix colour fringes, Sharpen and
+brightness/contrast now come from `mbariml/gui/display_adjust.py`, a verbatim
+copy of vars-gridview's `lib/vision/display_adjust.py`, so both review tools
+correct identically (same maths as before: identical pixels on 12 Greek frames,
+crops and whole, with and without Local contrast and a picked white). What
+changed is how it runs:
+- Tiles re-render when they're painted, so a slider change only processes the
+  tiles on screen -- 56 of a 436-tile page -- and the rest as they're scrolled
+  to. With an adjustment on, the re-render runs on worker threads (their own
+  pool, not queued behind thumbnail decodes) and a tile keeps its old picture
+  until the new one is ready: a brightness/contrast or Sharpen change costs
+  under 1 ms on the GUI thread, where it re-rendered every tile on the page.
+- Tile pictures are rendered at 240 px for the 120 px tile, so tiles are sharp
+  on a Retina screen and at 200% tile size instead of a stretched 120 px
+  pixmap.
+- Colour correction caches its lookup tables per measurement (tiles from one
+  frame share one set) and is safe to run on several tile workers at once, so
+  corrections are no longer serialised behind a lock.
+- The image view reads and corrects the full frame on a worker -- a large
+  frame took hundreds of ms on the GUI thread per click -- and shows the image
+  and its boxes together when it's ready. Brightness/contrast now apply to it
+  too, as in vars-gridview (Sharpen and Fix colour fringes stay tile-only).
+Pick White, measuring from the source image on disk and finding moved images
+are mbariml's own and unchanged.
+
 **Brightness and contrast change lightness only.** They scaled B, G and R
 separately about mid-grey (128), which stretched the differences between
 channels too: contrast also raised saturation (~40% at 1.5x on ROV frames)

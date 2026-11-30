@@ -18,6 +18,7 @@ that one's mbariml's own, not a straight port.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -25,6 +26,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import QThreadPool, Signal, Slot
 
 from mbariml.gui.colors import color_for_label
+from mbariml.gui.display_adjust import DisplayAdjustment, adjust_thumbnail
 from mbariml.gui.query_service import RoiRow
 from mbariml.gui.roi_service import RoiService
 from mbariml.gui.runnables import Worker
@@ -32,34 +34,73 @@ from mbariml.logging_utils import get_logger
 
 logger = get_logger(__name__)
 
-THUMB_SIZE = 120
+THUMB_SIZE = 120  # the picture's side in the tile's layout, at 100% tile size
+# The picture is rendered at twice that and drawn into the 120-unit square:
+# full resolution on a Retina screen at 100%, and at 200% on any screen,
+# instead of a 120 px pixmap stretched (as vars-gridview's 240 px tiles).
+RENDER_SCALE = 2
+PAD_BGR = (45, 35, 25)
 SELECTION_HIGHLIGHT_COLOR = QtGui.QColor("#34a1eb")
 VERIFIED_BADGE_COLOR = QtGui.QColor("#2ecc71")
-# "Sharpen" (display only): an adaptive unsharp mask on the scaled thumbnail's
-# lightness (Lab L). Most crops are enlarged to fit the tile, and a crop shown
-# at 2x is soft over about 2 display pixels, so the mask's radius follows the
-# enlargement (0.8 x scale, at least 1 px). Lightness only, so colour fringes
-# and colour noise aren't sharpened too; and the amount fades out where the
-# detail is no stronger than the crop's own noise (estimated from the detail
-# layer's median absolute deviation), so sediment and dark water don't turn
-# to grain. Measured on 200 random crops against plain enlargement (median):
-# edge gradient +26% for +23% fine-grain noise; the plain RGB unsharp mask
-# this replaced gave +29% for +70%, Richardson-Lucy deconvolution +43% for
-# +80%. It can't undo motion blur.
-SHARPEN_AMOUNT = 1.5
+# "Sharpen" (display only, display_adjust.sharpen): an adaptive unsharp mask
+# on the scaled thumbnail's lightness (Lab L). Most crops are enlarged to fit
+# the tile, and a crop shown at 2x is soft over about 2 display pixels, so the
+# mask's radius follows the enlargement (0.8 x scale, at least 1 px).
+# Lightness only, so colour fringes and colour noise aren't sharpened too;
+# and the amount fades out where the detail is no stronger than the crop's
+# own noise (estimated from the detail layer's median absolute deviation), so
+# sediment and dark water don't turn to grain. Measured on 200 random crops
+# against plain enlargement (median): edge gradient +26% for +23% fine-grain
+# noise; the plain RGB unsharp mask this replaced gave +29% for +70%,
+# Richardson-Lucy deconvolution +43% for +80%. It can't undo motion blur.
 
 
-def _sharpened(thumb: np.ndarray, scale: float) -> np.ndarray:
-    lab = cv2.cvtColor(thumb, cv2.COLOR_BGR2LAB)
-    light = lab[:, :, 0].astype(np.float32)
-    sigma = max(1.0, 0.8 * scale)
-    detail = light - cv2.GaussianBlur(light, (0, 0), sigma)
-    sample = detail[::3, ::3]  # a median of every 9th pixel: same estimate, ~10x cheaper
-    noise = 1.4826 * float(np.median(np.abs(sample - np.median(sample)))) + 1e-3
-    strength = cv2.GaussianBlur(np.abs(detail), (0, 0), sigma)
-    weight = np.clip((strength - 1.5 * noise) / (2.0 * noise), 0.0, 1.0)
-    lab[:, :, 0] = np.clip(light + SHARPEN_AMOUNT * weight * detail + 0.5, 0, 255).astype(np.uint8)
-    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+@dataclass(frozen=True)
+class TileView:
+    """How a tile's picture is finished after scaling (display only)."""
+
+    brightness: int = 0
+    contrast: float = 1.0
+    sharpen: bool = False
+
+    @property
+    def is_neutral(self) -> bool:
+        return self == TileView()
+
+
+def render_thumbnail(roi: np.ndarray | None, side: int, view: TileView) -> QtGui.QImage:
+    """*roi* fitted into a *side* x *side* square (padded), then sharpened and
+    brightness/contrast-adjusted per *view*. Pure and thread-safe: tiles with
+    any adjustment are rendered on worker threads (see RectWidget)."""
+    if roi is None or roi.ndim < 2 or roi.shape[0] <= 0 or roi.shape[1] <= 0:
+        roi = np.zeros((side, side, 3), dtype=np.uint8)
+    if roi.ndim == 2:
+        roi = cv2.cvtColor(roi, cv2.COLOR_GRAY2BGR)
+    elif roi.ndim == 3 and roi.shape[2] == 4:
+        roi = cv2.cvtColor(roi, cv2.COLOR_BGRA2BGR)
+
+    height, width = roi.shape[:2]
+    scale = min(side / width, side / height)
+    # Most crops are enlarged: bicubic keeps legs and edges crisper than
+    # the default bilinear. Shrinking averages pixels (INTER_AREA) rather
+    # than sampling them, so fine texture doesn't alias.
+    thumb = cv2.resize(roi, (0, 0), fx=scale, fy=scale,
+                       interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA)
+    # After the resize: sharpening works at the size the tile is shown, and
+    # a thumbnail is far cheaper to process than the full crop.
+    thumb = adjust_thumbnail(
+        thumb,
+        DisplayAdjustment(brightness=view.brightness, contrast=view.contrast, sharpen=view.sharpen),
+        scale,
+    )
+    pad_x, pad_y = (side - thumb.shape[1]) // 2, (side - thumb.shape[0]) // 2
+    padded = cv2.copyMakeBorder(
+        thumb, pad_y, side - thumb.shape[0] - pad_y, pad_x, side - thumb.shape[1] - pad_x,
+        cv2.BORDER_CONSTANT, value=PAD_BGR,
+    )
+    rgb = np.ascontiguousarray(cv2.cvtColor(padded, cv2.COLOR_BGR2RGB))
+    image = QtGui.QImage(rgb.data, side, side, 3 * side, QtGui.QImage.Format.Format_RGB888)
+    return image.copy()  # own the pixels: rgb is freed when this returns
 
 
 def _decode_for_display(roi_service: RoiService, row: RoiRow) -> np.ndarray:
@@ -70,7 +111,7 @@ def _decode_for_display(roi_service: RoiService, row: RoiRow) -> np.ndarray:
     return roi_service.correct_for_display(roi, row.image_path)
 
 
-def _decode_with_generation(roi_service: RoiService, row: RoiRow, generation: int):
+def _decode_with_generation(roi_service: RoiService, row: RoiRow, generation: int, view: TileView):
     """Worker body for RectWidget.request_roi_refresh -- deliberately a
     module-level function, not a bound method of the tile: QThreadPool
     deletes a finished Worker on the pool thread, and if the Worker held
@@ -78,8 +119,29 @@ def _decode_with_generation(roi_service: RoiService, row: RoiRow, generation: in
     that could be the tile's last reference -- destroying a QGraphicsItem
     on a worker thread while it's still in the main thread's scene.
     Measured: about 1 in 6,600 tiles died that way under a page-flipping
-    stress test, and a SIGSEGV in a later gc.collect() followed in real use."""
-    return generation, _decode_for_display(roi_service, row)
+    stress test, and a SIGSEGV in a later gc.collect() followed in real use.
+    Renders the picture too, for *view*, so a tile loads in one trip."""
+    roi = _decode_for_display(roi_service, row)
+    return generation, roi, view, render_thumbnail(roi, THUMB_SIZE * RENDER_SCALE, view)
+
+
+def _render_with_generation(roi: np.ndarray, view: TileView, generation: int):
+    """Worker body for RectWidget._refresh_pic (module-level for the same
+    reason as _decode_with_generation: the worker must never hold the tile)."""
+    return generation, render_thumbnail(roi, THUMB_SIZE * RENDER_SCALE, view)
+
+
+_RENDER_POOL: QThreadPool | None = None
+
+
+def _render_pool() -> QThreadPool:
+    """Tile re-renders get their own threads, so a slider change doesn't
+    queue behind thumbnail decodes on the global pool."""
+    global _RENDER_POOL
+    if _RENDER_POOL is None:
+        _RENDER_POOL = QThreadPool()
+        _RENDER_POOL.setMaxThreadCount(max(2, QThreadPool.globalInstance().maxThreadCount() // 2))
+    return _RENDER_POOL
 
 
 def _readable_text_color(background: QtGui.QColor) -> QtGui.QColor:
@@ -119,12 +181,16 @@ class RectWidget(QtWidgets.QGraphicsWidget):
         self.row = row
         self._roi_service = roi_service
         self._zoom = max(float(zoom), 0.01)
-        # Display-only brightness/contrast, applied when the thumbnail pixmap
-        # is built (see getpic). Never touches self.roi or anything stored --
-        # same "view constraint only" rule as the min-confidence filter.
-        self._brightness = int(brightness)
-        self._contrast = float(contrast)
-        self._sharpen = bool(sharpen)
+        # Display-only brightness/contrast/sharpen, applied when the picture
+        # is rendered (see render_thumbnail). Never touches self.roi or
+        # anything stored -- same "view constraint only" rule as the
+        # min-confidence filter.
+        self._view = TileView(int(brightness), float(contrast), bool(sharpen))
+        # A picture for an older view stays up until the new one is rendered
+        # (see _refresh_pic); _pic_generation drops results that were
+        # overtaken by a newer view or a re-decode.
+        self._pic_dirty = False
+        self._pic_generation = 0
 
         # Tall enough for two stacked label lines (new_label on top, bold;
         # original_label below, plain -- see paint()) -- both are always
@@ -254,7 +320,7 @@ class RectWidget(QtWidgets.QGraphicsWidget):
         generation = self._roi_refresh_generation
 
         # The worker gets the row, never the tile -- see _decode_with_generation.
-        worker = Worker(_decode_with_generation, self._roi_service, self.row, generation)
+        worker = Worker(_decode_with_generation, self._roi_service, self.row, generation, self._view)
         worker.signals.result.connect(self._on_async_roi_refresh_result)
         worker.signals.error.connect(self._on_async_roi_refresh_error)
         self._roi_workers.append(worker)  # see __init__ comment: must outlive the thread pool run
@@ -271,11 +337,13 @@ class RectWidget(QtWidgets.QGraphicsWidget):
     @Slot(object)
     def _on_async_roi_refresh_result(self, payload) -> None:
         self._forget_worker(self.sender())
-        generation, roi = payload
+        generation, roi, view, image = payload
         if generation != self._roi_refresh_generation:
             return
         self.roi = roi
-        self.pic = self.getpic(roi)
+        self._pic_generation += 1  # a re-render of the old crop is now stale
+        self.pic = QtGui.QPixmap.fromImage(image)
+        self._pic_dirty = view != self._view  # the view changed while decoding
         self.update()
         self.roiRefreshed.emit(self)
 
@@ -293,47 +361,52 @@ class RectWidget(QtWidgets.QGraphicsWidget):
 
     # -- Geometry -------------------------------------------------------------
 
-    def _adjusted(self, roi: np.ndarray) -> np.ndarray:
-        """Apply the current display brightness/contrast to a thumbnail.
-
-        Both act on lightness only (Lab L, 0-255 units) and leave colour
-        alone. Contrast pivots on the thumbnail's own mean lightness, so it
-        spreads light and dark apart without making the tile as a whole
-        darker or brighter, and brightness alone shifts it -- two independent
-        controls.
-
-        It used to scale each of B, G and R about mid-grey (128). That also
-        stretched the differences between channels, so contrast raised
-        saturation (~40% at 1.5x) and pushed dim, warm areas toward red;
-        channels clipping at different levels shifted hue; and since most
-        footage is far darker than 128, more contrast mainly darkened it (on
-        ROV frames 1.5x even narrowed the visible lightness range) and turned
-        black borders grey.
-        """
-        if self._brightness == 0 and self._contrast == 1.0:
-            return roi  # neutral: don't pay for a no-op conversion
-        lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB)
-        light = lab[:, :, 0].astype(np.float32)
-        pivot = float(light.mean())
-        lab[:, :, 0] = np.clip(
-            (light - pivot) * self._contrast + pivot + self._brightness + 0.5, 0, 255
-        ).astype(np.uint8)
-        return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
-
     def set_display_adjustment(self, brightness: int, contrast: float, sharpen: bool = False) -> None:
-        """Re-render this tile's thumbnail at a new brightness/contrast/sharpen.
+        """Show this tile at a new brightness/contrast/sharpen.
 
-        Rebuilds the pixmap from ``self.roi``, the already-decoded crop, so
-        this costs no database read and no JPEG decode -- and leaves the
-        stored ROI untouched.
+        The picture is re-rendered from ``self.roi``, the already-decoded
+        crop (no database read, no JPEG decode, the stored ROI untouched), the
+        next time the tile is painted -- so only tiles on screen are rendered,
+        not a whole 500-tile page -- and, unless the view is neutral, on a
+        worker thread (see _refresh_pic).
         """
-        brightness, contrast, sharpen = int(brightness), float(contrast), bool(sharpen)
-        if (brightness, contrast, sharpen) == (self._brightness, self._contrast, self._sharpen):
+        view = TileView(int(brightness), float(contrast), bool(sharpen))
+        if view == self._view:
             return
-        self._brightness, self._contrast, self._sharpen = brightness, contrast, sharpen
-        if self.roi is not None:
+        self._view = view
+        self._pic_dirty = True
+        self.update()
+
+    def _refresh_pic(self) -> None:
+        """Re-render the picture for the current view: in place when it's
+        neutral (a resize and pad), else on a render worker, keeping the old
+        picture up until the new one arrives."""
+        self._pic_dirty = False
+        self._pic_generation += 1
+        if self.roi is None:
+            return
+        if self._view.is_neutral:
             self.pic = self.getpic(self.roi)
-            self.update()
+            return
+        worker = Worker(_render_with_generation, self.roi, self._view, self._pic_generation)
+        worker.signals.result.connect(self._on_render_result)
+        worker.signals.error.connect(self._on_render_error)
+        self._roi_workers.append(worker)  # see __init__ comment: must outlive the thread pool run
+        _render_pool().start(worker)
+
+    @Slot(object)
+    def _on_render_result(self, payload) -> None:
+        self._forget_worker(self.sender())
+        generation, image = payload
+        if generation != self._pic_generation:
+            return  # overtaken by a newer view or a re-decode
+        self.pic = QtGui.QPixmap.fromImage(image)
+        self.update()
+
+    @Slot(tuple)
+    def _on_render_error(self, err: tuple) -> None:
+        self._forget_worker(self.sender())
+        logger.error("Error rendering ROI #%s: %s", self.roi_index, err[1] if len(err) > 1 else err)
 
     def update_zoom(self, zoom: float) -> None:
         self._zoom = max(float(zoom), 0.01)
@@ -447,50 +520,10 @@ class RectWidget(QtWidgets.QGraphicsWidget):
 
     # -- Pixmap conversion ------------------------------------------------
 
-    def toqimage(self, img: np.ndarray) -> QtGui.QImage:
-        height, width, bytes_per_component = img.shape
-        bytes_per_line = bytes_per_component * width
-        cv2.cvtColor(img, cv2.COLOR_BGR2RGB, img)
-        return QtGui.QImage(
-            img.copy(), width, height, bytes_per_line, QtGui.QImage.Format.Format_RGB888
-        )
-
     def getpic(self, roi: np.ndarray) -> QtGui.QPixmap:
-        """Fit *roi* into a ``picdims``-sized square, padded to fill it."""
-        max_width = self.pic_width
-        max_height = self.pic_height
-
-        if roi is None or roi.ndim < 2 or roi.shape[0] <= 0 or roi.shape[1] <= 0:
-            roi = np.zeros((max_height, max_width, 3), dtype=np.uint8)
-
-        if roi.ndim == 2:
-            roi = cv2.cvtColor(roi, cv2.COLOR_GRAY2BGR)
-        elif roi.ndim == 3 and roi.shape[2] == 4:
-            roi = cv2.cvtColor(roi, cv2.COLOR_BGRA2BGR)
-
-        roi_height, roi_width = roi.shape[:2]
-        scale = min(max_width / roi_width, max_height / roi_height)
-        # Most crops are enlarged: bicubic keeps legs and edges crisper than
-        # the default bilinear. Shrinking averages pixels (INTER_AREA) rather
-        # than sampling them, so fine texture doesn't alias.
-        roi = cv2.resize(roi, (0, 0), fx=scale, fy=scale,
-                         interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA)
-
-        # Deliberately after the resize: this runs on a ~120x120 thumbnail
-        # rather than the full-resolution crop, which is what keeps dragging
-        # the sliders across a 500-tile page affordable -- and sharpening
-        # works at the size the tile is actually shown.
-        if self._sharpen:
-            roi = _sharpened(roi, scale)
-        roi = self._adjusted(roi)
-
-        pad_x = (max_width - roi.shape[1]) // 2
-        pad_y = (max_height - roi.shape[0]) // 2
-        roi_padded = cv2.copyMakeBorder(
-            roi, pad_y, pad_y, pad_x, pad_x, cv2.BORDER_CONSTANT, value=(45, 35, 25)
-        )
-
-        return QtGui.QPixmap.fromImage(self.toqimage(roi_padded))
+        """*roi* rendered for the current view, on this thread (see
+        render_thumbnail; tiles with an adjustment use _refresh_pic)."""
+        return QtGui.QPixmap.fromImage(render_thumbnail(roi, THUMB_SIZE * RENDER_SCALE, self._view))
 
     def _make_placeholder_roi(self) -> np.ndarray:
         width = max(1, int(self.picdims[0]))
@@ -505,6 +538,8 @@ class RectWidget(QtWidgets.QGraphicsWidget):
     # -- Painting / interaction ---------------------------------------------
 
     def paint(self, painter, option, widget):
+        if self._pic_dirty:
+            self._refresh_pic()
         if self.is_selected:
             painter.fillRect(self.outline_rect, SELECTION_HIGHLIGHT_COLOR)
 
@@ -522,6 +557,9 @@ class RectWidget(QtWidgets.QGraphicsWidget):
 
         painter.setBackgroundMode(QtCore.Qt.BGMode.TransparentMode)
         if self.pic is not None:
+            # The picture is rendered at RENDER_SCALE: filter it when it's
+            # drawn smaller (otherwise Qt drops pixels, and edges go jagged).
+            painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
             painter.drawPixmap(self.pic_rect, self.pic, self.pic.rect())
 
         # Text color must track the fill it's drawn over: color_for_label()'s
@@ -645,4 +683,4 @@ class RectWidget(QtWidgets.QGraphicsWidget):
         menu.exec(event.screenPos())
 
 
-__all__ = ["RectWidget", "THUMB_SIZE"]
+__all__ = ["RENDER_SCALE", "THUMB_SIZE", "RectWidget", "TileView", "render_thumbnail"]
