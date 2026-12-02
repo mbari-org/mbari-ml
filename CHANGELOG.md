@@ -15,6 +15,15 @@ recognizable.
 
 Measured on a 575,796-ROI Coral Observatory database (M3 Ultra).
 
+**Verify from the right-click menu.** A tile's right-click menu now starts with Verify and Unverify,
+as in vars-gridview. On a selected tile they read "Verify selected" / "Unverify selected" and act on the
+whole selection (like Delete); on an unselected tile they select it and act on it alone. V and the toolbar
+buttons work as before.
+
+**Clearing a label search in a list brings the list back.** With a review list open (`--list`),
+filtering by label and then clearing (Clear, or Clear Filters) kept the filtered list -- or showed an
+empty grid when the page was past its end. Clearing now drops the cached list order, as a new search does.
+
 **Review by animal (fixed cameras).** A time-lapse camera photographs the same
 sponge in every frame: one database held 575,639 boxes from 7,479 hourly frames
 but only ~1,300 animals that stay put. New `mbariml fixtures DB` links boxes

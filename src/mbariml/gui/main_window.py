@@ -1475,6 +1475,7 @@ class MainWindow(QMainWindow):
                 clicked_slot=self._on_rect_clicked,
                 similarity_sort_slot=self._on_similarity_sort_requested,
                 delete_slot=self._on_tile_delete_requested,
+                verify_slot=self._on_tile_verify_requested,
                 zoom=zoom,
                 brightness=self._brightness,
                 contrast=self._contrast_percent / 100.0,
@@ -1732,11 +1733,19 @@ class MainWindow(QMainWindow):
             self.load_page()
 
     def _on_clear_search(self) -> None:
-        """Drop the search filter and go back to showing everything."""
+        """Drop the search filter and go back to showing everything.
+
+        The cached order is dropped too, as in ``_on_search``: in list mode
+        ``similarity_order`` holds the label-filtered list, and load_page
+        only rebuilds it when it's None, so keeping it left the grid on the
+        filtered (or, past its last page, empty) list after clearing."""
         if not self.label_filter:
             return
         self.search_combo.setCurrentText("")
         self.label_filter = None
+        self.similarity_order = None
+        self.similarity_reference = None
+        self.similarity_pool_total = None
         self.current_page = 0
         self.clear_search_button.setEnabled(False)
         self.load_page()
@@ -3376,6 +3385,13 @@ class MainWindow(QMainWindow):
     def delete_selected_rois(self) -> None:
         """Delete the selected ROIs from the database, after confirmation."""
         self._delete_rois(list(self.selection_model.selected), "selected ")
+
+    def _on_tile_verify_requested(self, rect_widget: RectWidget, verified: bool) -> None:
+        """A tile's right-click Verify/Unverify: the whole selection if that tile
+        is part of it, otherwise that tile alone (selected first, as a click would)."""
+        if rect_widget not in self.selection_model.selected:
+            self._on_rect_clicked(rect_widget, None)
+        self._set_verified_for_selected(verified)
 
     def _on_tile_delete_requested(self, rect_widget: RectWidget) -> None:
         """A tile's right-click "Delete": the whole selection if that tile is

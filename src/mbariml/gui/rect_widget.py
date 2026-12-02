@@ -161,6 +161,7 @@ class RectWidget(QtWidgets.QGraphicsWidget):
     clicked = Signal(object, object)  # self, event
     similaritySort = Signal(object, bool)  # self, same_label_only
     deleteRequested = Signal(object)  # self
+    verifyRequested = Signal(object, bool)  # self, verified
 
     def __init__(
         self,
@@ -170,6 +171,7 @@ class RectWidget(QtWidgets.QGraphicsWidget):
         similarity_sort_slot: Callable,
         parent=None,
         delete_slot: Callable | None = None,
+        verify_slot: Callable | None = None,
         zoom: float = 1.0,
         preload_roi: bool = False,
         brightness: int = 0,
@@ -225,6 +227,9 @@ class RectWidget(QtWidgets.QGraphicsWidget):
         self._delete_slot = delete_slot
         if delete_slot is not None:
             self.deleteRequested.connect(delete_slot)
+        self._verify_slot = verify_slot
+        if verify_slot is not None:
+            self.verifyRequested.connect(verify_slot)
 
         self._roi_refresh_generation = 0
         self._roi_batch_generation = 0
@@ -298,9 +303,14 @@ class RectWidget(QtWidgets.QGraphicsWidget):
             self.deleteRequested.disconnect()
         except (RuntimeError, TypeError):
             pass
+        try:
+            self.verifyRequested.disconnect()
+        except (RuntimeError, TypeError):
+            pass
         self._clicked_slot = None
         self._similarity_sort_slot = None
         self._delete_slot = None
+        self._verify_slot = None
         self.menu_actions = []  # "By animal" callbacks close over the window and this tile
 
     # -- ROI loading ----------------------------------------------------------
@@ -654,6 +664,16 @@ class RectWidget(QtWidgets.QGraphicsWidget):
 
     def _handle_right_click(self, event) -> None:
         menu = QtWidgets.QMenu()
+
+        if self._verify_slot is not None:
+            # As in vars-gridview; like Delete, a tile that's part of the
+            # selection acts on the whole selection.
+            suffix = " selected" if self.is_selected else ""
+            verify = menu.addAction(f"Verify{suffix}")
+            verify.triggered.connect(lambda: self.verifyRequested.emit(self, True))
+            unverify = menu.addAction(f"Unverify{suffix}")
+            unverify.triggered.connect(lambda: self.verifyRequested.emit(self, False))
+            menu.addSeparator()
 
         for text, callback in self.menu_actions:
             # triggered passes `checked`; swallow it rather than let it land in
