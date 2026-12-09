@@ -1905,7 +1905,7 @@ class MainWindow(QMainWindow):
     def _on_colour_correct_toggled(self, checked: bool) -> None:
         """Display-only colour correction for underwater images, shallow and
         deep (see mbariml.gui.colour): tiles and the full image both, each
-        measured on the whole frame it came from. Labels, boxes, embeddings
+        colour-balanced on the whole frame it came from and toned on itself. Labels, boxes, embeddings
         and box-edit re-crops all keep using the original pixels --
         RoiService.fetch_full_image never returns the corrected frame.
 

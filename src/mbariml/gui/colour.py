@@ -28,10 +28,17 @@ each concern separately, from the whole image (a 1/8-size decode, ~3 ms):
      (burned-in overlays, black borders) don't vote.
   3. One contrast stretch on luminance, the same for every channel so it can't
      shift hue, with the gain capped at 3x so flat frames aren't turned into
-     amplified noise, then a gamma (never below 0.6) that lifts a dark frame's
+     amplified noise, then a gamma (never below 0.6) that lifts a dark image's
      median toward mid-grey. The top 0.5% is mapped to 92% white, not 100%:
      stretched to full white, bright sand blew out, and CLAHE then made it
-     crunchy.
+     crunchy. Above 75% the stretch rolls off smoothly toward white instead
+     of clipping. Unlike steps 1-2 this is measured on what's shown -- the
+     tile, or the full image. Toned with the whole frame's numbers, a tile
+     of a small bright animal in a dark frame came out far brighter than it
+     should, the animal clipped to white: the frame's stretch and gamma are
+     set by its dark background, and the animal is often in the frame's top
+     0.5%. Over nine MBARI deep-sea sequences (benthic and midwater, ~200
+     tiles), pixels clipped to white in a tile fell from 1-15% to ~0.03%.
   4. On what's shown: a 1.15x saturation boost, and CLAHE on lightness only
      if "Local contrast" is turned up (off by default). Measured over the same
      40 images per set, CLAHE at clip 1.0 raised object-scale contrast by
@@ -46,7 +53,7 @@ something you know is white or grey -- sand, a sponge, a calibration target
 for the whole dive instead of a per-frame guess. Survey footage shot with one
 camera and one set of lights has one right answer for this, and no automatic
 estimate will find it as well as a person who knows what's in the frame.
-Step 3 still runs per frame (it can't change hue). Picks are stored in
+Step 3 still runs on what's shown (it can't change hue). Picks are stored in
 ``<database>_white.json`` next to the database, keyed by the source as
 recorded in the database, so they survive the project folder moving.
 
@@ -77,8 +84,9 @@ two review tools correct identically (keep them identical); its
 ``ColourCorrector`` also caches the tables per measurement (tiles from one
 frame share one set) and is safe to call from several tile workers at once.
 This module adds what gridview doesn't have: measuring from the source image
-on disk, and picked whites. Because the correction comes from the whole image, a
-crop keeps its own colour relative to its surroundings. Per-image corrections
+on disk, and picked whites. Because the colour balance comes from the whole
+image, a crop keeps its own colour relative to its surroundings; its
+brightness and contrast are its own. Per-image corrections
 are kept in memory for the session only: measuring is ~3 ms an image, done on
 the tile workers as tiles load (about 1 s for a 400-frame database, 3 s for
 1,000), which isn't worth a cache file and the versioning it needs to not go
@@ -130,22 +138,7 @@ def measure_pixels(bgr: np.ndarray, white: dict | None = None) -> np.ndarray:
     are used instead of this image's own estimate."""
     if white is None:
         return display_adjust.measure_pixels(bgr)
-    scale = 256 / max(bgr.shape[:2])
-    small = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else bgr
-    f = small.reshape(-1, 3).astype(np.float32) / 255.0
-    keep = (f.max(1) < 0.98) & (f.mean(1) > 0.02)
-    if keep.sum() > 100:
-        f = f[keep]
-    k, gains = float(white["k"]), np.array(white["gains"], np.float32)
-    f[:, 2] = _compensate_red(f[:, 2], f[:, 1], k)
-    # Same tone step as display_adjust.measure_pixels, on the picked gains.
-    lum = (f * gains) @ _LUMA
-    lo, hi = np.percentile(lum, [0.5, 99.5])
-    scale = min(TOP / max(hi - lo, 1e-3), MAX_CONTRAST_GAIN)
-    lo = max(lo - (TOP / scale - (hi - lo)) / 2, 0.0)  # capped: centre the window
-    mid = np.clip((np.median(lum) - lo) * scale, 0.02, 0.98)
-    gamma = float(np.clip(np.log(0.45) / np.log(mid), 0.6, 1.0))
-    return np.array([k, *gains, lo, scale, gamma], np.float32)
+    return display_adjust.measure_pixels(bgr, np.array([white["k"], *white["gains"]], np.float32))
 
 
 class Corrector:
@@ -256,8 +249,9 @@ class Corrector:
 
     def apply(self, bgr: np.ndarray, image_path: str) -> np.ndarray:
         """*bgr* (a crop of, or the whole of, the image at *image_path*)
-        corrected with that whole image's measurement. Safe to call from
-        several worker threads at once."""
+        colour-balanced with that whole image's measurement (or its source's
+        picked white), its brightness and contrast measured on *bgr* itself.
+        Safe to call from several worker threads at once."""
         if bgr is None or bgr.size == 0:
             return bgr
         p = self.params_for(image_path)

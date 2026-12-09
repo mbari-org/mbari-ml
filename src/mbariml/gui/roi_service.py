@@ -117,8 +117,10 @@ class RoiService:
     def correct_for_display(self, bgr: np.ndarray | None, image_path: str) -> np.ndarray | None:
         """*bgr* colour-corrected for display, or unchanged when correction is
         off. For a tile crop or the full frame alike, ``image_path`` is the
-        frame it came from: the correction is measured on that whole frame,
-        so a crop keeps its colour relative to its surroundings.
+        frame it came from: the colour balance is measured on that whole
+        frame, so a crop keeps its colour relative to its surroundings, and
+        brightness and contrast on *bgr* itself, so a bright animal in a dark
+        frame isn't blown out.
 
         Safe to call from several worker threads at once: the correction
         (``display_adjust.ColourCorrector``) makes a CLAHE object per call --

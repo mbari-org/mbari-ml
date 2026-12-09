@@ -15,6 +15,15 @@ recognizable.
 
 Measured on a 575,796-ROI Coral Observatory database (M3 Ultra).
 
+**Color-correct no longer blows out bright animals.** Tiles were toned (contrast stretch and gamma)
+with their whole frame's numbers, which are set by the frame's mostly dark water, and a small bright
+animal is often in the frame's top 0.5% -- so it came out far too bright and clipped to white. The colour
+balance still comes from the whole frame; brightness and contrast are now measured on the tile itself, and
+highlights roll off toward white above 75% instead of clipping (the full image too). Over ~200 tiles from
+nine MBARI deep-sea sequences, pixels clipped to white in a tile fell from 1-15% to ~0.03%, at the same
+mean lightness as a tile toned on its own. The same change is in vars-gridview, where tiles also jumped
+brighter the moment their frame was opened in the image view.
+
 **Verify from the right-click menu.** A tile's right-click menu now starts with Verify and Unverify,
 as in vars-gridview. On a selected tile they read "Verify selected" / "Unverify selected" and act on the
 whole selection (like Delete); on an unselected tile they select it and act on it alone. V and the toolbar

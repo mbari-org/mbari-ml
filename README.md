@@ -625,12 +625,14 @@ is laid out like vars-gridview's, so moving between the two tools is easy:
   contrast and the weak reds, on the tiles and the full image alike, for
   shallow sunlit footage and strobe-lit deep-sea footage alike. Per whole
   source image (so a crop keeps its colour relative to its surroundings) it
-  rebuilds red from green (Ancuti et al. 2018), white-balances at 0.85
+  rebuilds red from green (Ancuti et al. 2018) and white-balances at 0.85
   strength toward a slightly warm grey (open water stays blue rather than
-  going pink; sand and sediment come out beige-brown rather than lavender),
-  and stretches contrast on luminance only, capped at 3x so a flat midwater
-  frame isn't turned into amplified noise, leaving headroom so bright sand
-  isn't blown out; then a mild saturation boost. See
+  going pink; sand and sediment come out beige-brown rather than lavender).
+  Then, on whatever is shown -- the tile, or the full image -- it stretches
+  contrast on luminance only, capped at 3x so a flat midwater frame isn't
+  turned into amplified noise, with highlights rolling off toward white
+  rather than clipping, so a bright animal in a dark frame keeps its detail;
+  then a mild saturation boost. See
   `mbariml/gui/colour.py` for the measurements behind each step.
   Measured per image as tiles load (~3 ms each) and kept in memory; no cache
   file is written.
