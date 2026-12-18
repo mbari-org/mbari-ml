@@ -15,6 +15,25 @@ recognizable.
 
 Measured on a 575,796-ROI Coral Observatory database (M3 Ultra).
 
+**New `mbariml merge`: combine databases from several computers.** `mbariml merge laptop.duckdb
+lab.duckdb ship.duckdb merged.duckdb` writes one new database from copies of a project reviewed on
+different computers, from unrelated surveys, or both; the inputs are only read. An ROI is matched across
+databases by its id plus what no command rewrites (image filename, the model's label, class and confidence,
+frame and track), so copies line up row for row, while two computers' new boxes or new ingests that took
+the same id stay separate ROIs and the later one is renumbered (`merged_merge_ids.csv`). Each ROI's label
+and its box (with the crop and embeddings that belong to it) are decided separately, so a relabel on one
+computer and a box drag on another both survive. With `--base ORIGINAL` -- the database the copies were made
+from -- every edit and deletion is known exactly; without it they're inferred (a verified label beats an
+unverified one, the copy that differs from the rest is the edit, and a copy that lacks an ROI below the ids
+it shares with the others deleted it). Two different edits of one thing, and a deletion on one computer of
+an ROI another labelled or moved, keep the first-listed database's version and are listed in
+`merged_merge_conflicts.csv` for `mbariml review merged.duckdb --list`. White-balance picks and `run_info`
+are merged; `fixtures` must be re-run; other tables are copied from the first database that has them.
+Databases whose embeddings have different lengths (different models) are refused. Tested on three edited
+copies of a 35,492-ROI survey database, with and without `--base` (every relabel, drag, deletion and new box
+landed as expected, 2 s), on a survey plus an unrelated video database (35,927 ROIs, 367 renumbered, no
+conflicts), and on two copies of a 3.9 GB database with 14 extra tables (9 s).
+
 **Color-correct no longer blows out bright animals.** Tiles were toned (contrast stretch and gamma)
 with their whole frame's numbers, which are set by the frame's mostly dark water, and a small bright
 animal is often in the frame's top 0.5% -- so it came out far too bright and clipped to white. The colour

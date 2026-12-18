@@ -32,7 +32,7 @@ pipeline really is -- the five stages, as named in the paper:
     GENERATE infer images | infer video       pixels + detections -> database
     ENRICH   embed | cluster | refine         embeddings and grouping
              fixtures                         boxes -> animals (fixed camera)
-    REVIEW   review | remap-labels            human review and relabeling
+    REVIEW   review | remap-labels | merge    human review and relabeling; combining copies
     EXPORT   export {voc,yolo,id,html,stats}  annotations, galleries, numbers
              query
 
@@ -561,6 +561,30 @@ remap-labels
   every B (including the just-renamed As) back into A, silently collapsing
   both labels into one.
 
+merge
+  Combine databases into one new file -- copies of a project reviewed on
+  different computers, unrelated surveys, or both. The inputs are only read.
+
+    mbariml merge laptop.duckdb lab.duckdb ship.duckdb merged.duckdb
+    mbariml merge --base original.duckdb laptop.duckdb lab.duckdb merged.duckdb
+
+  Same ROI = same id AND same image filename, model label/class/confidence,
+  frame and track. Copies match row for row; new boxes or ingests on two
+  computers that took the same id are both kept, the later renumbered
+  (merged_merge_ids.csv). Label and box are decided separately, so a relabel
+  here and a drag there both survive.
+  --base (the database the copies came from): every edit and deletion known
+  exactly. Without it: a verified label beats an unverified one, the copy that
+  differs from the rest is the edit, a copy lacking an ROI below the ids it
+  shares with the others deleted it. Two copies that differ have no majority:
+  conflicts -- use --base.
+  Conflicts (two different edits; deleted here but labelled/moved there) keep
+  the FIRST-listed database's version and go to merged_merge_conflicts.csv:
+    mbariml review merged.duckdb --list merged_merge_conflicts.csv
+  White-balance picks and run_info merged; re-run `fixtures` after; other
+  tables copied from the first database that has them; embeddings from
+  different models (different lengths) refused.
+
 
 ==============================================================================
 EXPORT -- annotations, galleries, numbers
@@ -755,8 +779,8 @@ one? Run it directly rather than through `run`.
 
 For every other EVoC knob, run `mbariml cluster` directly.
 
-`review`, `query`, `remap-labels`, `export stats`, `export yolo`, and `export id`
-aren't in the chain -- they're interactive, or they don't belong in the
+`review`, `query`, `remap-labels`, `merge`, `export stats`, `export yolo`, and
+`export id` aren't in the chain -- they're interactive, or they don't belong in the
 middle of a batch run. Run them directly, any time.
 
 ==============================================================================
@@ -786,6 +810,8 @@ mbariml --help
 │ fixtures      Link boxes frame to frame by position into animals, for review's "By animal" sort. │
 │ remap-labels  Update the new_label column in the database using OLD_LABEL,NEW_LABEL pairs from   │
 │               CHANGES_FILE.                                                                      │
+│ merge         Merge databases: copies of one project reviewed on different computers,            │
+│               separate surveys, or both. The inputs are only read.                               │
 │ query         Run SQL against DB_PATH and print the result as a table.                           │
 │ review        Launch the interactive ROI review/labeling GUI.                                    │
 │ run           Run the scriptable chain (ingest -> embed -> cluster -> export: voc + html).       │
@@ -1252,6 +1278,31 @@ mbariml remap-labels --help
 │ *    changes_file      <str>  CSV file of 'old_label,new_label' rows. [required]                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --help        <bool>  Show this message and exit.                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+mbariml merge --help
+
+ Usage: mbariml merge [OPTIONS] {DATABASES}...
+
+ Merge databases: copies of one project reviewed on different computers, separate surveys, or both.
+ The inputs are only read.
+
+ Each ROI's label and box are taken from whichever copy changed them; two
+ different changes of one thing are listed in MERGED_merge_conflicts.csv for
+ `mbariml review MERGED --list`. ROIs added on different computers are all
+ kept, renumbered where two took the same id (MERGED_merge_ids.csv).
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│ *    DATABASES      <list[str]>  The databases to merge, then the merged database to write (a    │
+│                                  new file). List the database you trust most first: it wins      │
+│                                  conflicts.                                                      │
+│                                  [required]                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --base        <str>   The database the inputs were copied from, if you still have it. Then every │
+│                       edit and deletion is known exactly instead of inferred.                    │
 │ --help        <bool>  Show this message and exit.                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 

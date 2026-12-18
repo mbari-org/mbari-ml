@@ -9,7 +9,7 @@ every docstring and both docs, for a sequence that was never actually linear):
     Generate infer images | infer video      pixels + detections -> database
     Enrich   embed | cluster | refine        add embeddings and grouping
              fixtures                        link a fixed camera's boxes into animals
-    Review   review | remap-labels           human review and relabeling
+    Review   review | remap-labels | merge   human review and relabeling; combining copies
     Export   export {voc,yolo,id,html,stats} | query
 
 Every command reads and writes the SAME database schema (see ``mbariml.db``),
@@ -46,6 +46,7 @@ from mbariml.steps import (
     import_yolo,
     infer_images,
     infer_video,
+    merge as merge_step,
     query as query_step,
     refine as refine_step,
     remap_labels as remap_labels_step,
@@ -80,6 +81,7 @@ app.command("cluster")(cluster_step.cluster)
 app.command("refine")(refine_step.refine)
 app.command("fixtures")(fixtures_step.fixtures)
 app.command("remap-labels")(remap_labels_step.remap_labels)
+app.command("merge")(merge_step.merge)
 app.command("query")(query_step.query)
 
 # `mbariml export {voc,yolo,id,html,stats}` -- one downstream annotation

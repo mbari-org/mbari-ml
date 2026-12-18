@@ -13,7 +13,7 @@ then out again as training data. Described in
 | **Import** | `import yolo`, `import voc` | an existing labeled dataset into a database |
 | **Generate** | `infer images`, `infer video` | pixels + detections into a database |
 | **Enrich** | `embed`, `cluster`, `refine`, `fixtures` | embeddings, grouping, animals for fixed cameras |
-| **Review** | `review`, `remap-labels` | human review and relabeling |
+| **Review** | `review`, `remap-labels`, `merge` | human review and relabeling; combining copies |
 | **Export** | `export {voc,yolo,id,html,stats}`, `query` | annotations, galleries, numbers |
 
 ![The mbariml review GUI](docs/review_gui.png)
@@ -110,6 +110,7 @@ All commands:
 | `mbariml fixtures`     | Enrich | Link boxes frame to frame into animals, for review's "By animal" sort (fixed cameras) |
 | `mbariml review`       | Review | Interactive GUI for labeling/deleting/adding ROIs |
 | `mbariml remap-labels` | Review | Bulk-rename `new_label` values from a CSV |
+| `mbariml merge`        | Review | Merge databases from several computers into one (see below) |
 | `mbariml export voc`   | Export | Pascal VOC XML |
 | `mbariml export yolo`  | Export | YOLO label files + names.txt + train/val/test splits (see below) |
 | `mbariml export id`    | Export | `*.id` sidecar next to each source image (see below) |
@@ -756,6 +757,56 @@ than assuming a migration path still exists.)
 Sorting by sharpness (ascending) then surfaces the blurriest ROIs first —
 useful for quickly finding and deleting unusable crops.
 
+### Merging databases from several computers
+
+Reviewing one project on more than one computer -- a copy on the laptop, one
+in the lab, one on the ship -- ends with `mbariml merge`:
+
+```bash
+mbariml merge laptop.duckdb lab.duckdb ship.duckdb merged.duckdb
+mbariml merge --base original.duckdb laptop.duckdb lab.duckdb ship.duckdb merged.duckdb
+```
+
+The inputs are only read; `merged.duckdb` is a new file. It works just as well
+for databases that never shared anything (two surveys stack into one), and for
+a mix (copies of a project, one of which also ingested a new video).
+
+- **Matching.** An ROI is the same ROI in two databases when its id *and*
+  what no command rewrites agree: the image's filename, the model's label,
+  class and confidence, and the video frame and track. Copies of one database
+  match row for row. Boxes drawn, or videos ingested, on two computers often
+  take the same new id (each takes one past the highest); they don't match,
+  so both are kept and the later one gets a new id, listed in
+  `merged_merge_ids.csv` (database, old `roi_index`, new `roi_index`) for any
+  list CSV that used the old numbers. The image *path* isn't compared -- it
+  differs between computers for the same file.
+- **Which edit wins.** Each ROI's label (new label + verified) and its box
+  (with the crop, sharpness and embeddings that belong to that box) are
+  decided separately, so a relabel on one computer and a box drag on another
+  both survive.
+  - With **`--base`**, the database the copies were made from, a change is
+    exactly what differs from it, and an ROI the base has and a copy lacks was
+    deleted there. Keep that original if you can.
+  - Without it, the original is inferred: a verified label beats an
+    unverified one, the copy that differs from the others is the edit, and a
+    copy that lacks an ROI below the ids it shares with the others deleted it.
+    With **two** copies there's no majority, so wherever they differ (on rows
+    already verified on both) it's a conflict -- this is where `--base` matters
+    most. An Unverify is lost if another copy still has the ROI verified.
+- **Conflicts.** Two different changes to one thing, or a deletion on one
+  computer of an ROI another labelled, verified or moved, keep the version
+  from the database listed **first** (list the one you trust most first) and
+  are written to `merged_merge_conflicts.csv` with a note per ROI
+  (*"label: #1 Munida ✓ / #2 Chorilia ✓ -> #1"*). Settle them in review:
+  `mbariml review merged.duckdb --list merged_merge_conflicts.csv`.
+- **Everything else.** White-balance picks (`<database>_white.json`) are merged,
+  the first database's pick winning for a source picked on several; every
+  input's `run_info` is kept. `fixtures` isn't carried over (re-run `mbariml
+  fixtures merged.duckdb`, it takes seconds), and tables mbariml doesn't own
+  are copied unchanged from the first database that has them. Databases whose
+  embeddings have different lengths came from different models and are
+  refused -- re-embed one with `--force` first.
+
 ### Embeddings (DINOv3 and BioCLIP-2)
 
 `mbariml embed` uses DINOv3 (ViT-Large/16, `vit_large_patch16_dinov3.lvd1689m`
@@ -1250,7 +1301,7 @@ mbariml run best.pt /data/survey_images/ /data/results/ --from export
 
 The export step runs both `export voc` and `export html`; if you only want
 one, run it directly rather than through `run`. `review`, `query`,
-`remap-labels`, `export stats`, `export yolo`, and `export id` aren't in the chain —
+`remap-labels`, `merge`, `export stats`, `export yolo`, and `export id` aren't in the chain —
 they're interactive, or they don't belong in the middle of a batch run.
 
 ## Troubleshooting
