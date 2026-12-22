@@ -1,14 +1,27 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]  # SPDX `license` + `license-files`
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mbariml"
-version = "0.32.0"
+version = "0.33.0"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+readme = "README.md"
 description = "YOLO detection -> embedding -> clustering -> curation pipeline for deep sea imagery."
 requires-python = ">=3.10"
+authors = [
+    { name = "Lonny Lundsten" },
+    { name = "Kevin Barnard" },
+    { name = "Dave Caress" },
+]
+keywords = ["object-detection", "yolo", "annotation", "active-learning", "marine-biology", "deep-sea", "duckdb"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
 dependencies = [
     "typer>=0.25",
     "duckdb>=1.5",
@@ -29,10 +42,16 @@ dependencies = [
     "huggingface_hub>=0.34",  # `mbariml sam3 download`, and review finding sam3.pt in its cache
 ]
 
-[project.optional-dependencies]
-# Optional SAM3 in the review GUI: Ultralytics' CLIP, which isn't on PyPI (PyPI's
-# `clip` is an unrelated clipboard tool). The model itself: `mbariml sam3 download`.
-sam3 = ["clip @ git+https://github.com/ultralytics/CLIP.git"]
+# Optional SAM3 in the review GUI needs Ultralytics' CLIP, which isn't on PyPI
+# (PyPI's `clip` is an unrelated clipboard tool). It can't be an extra here:
+# PyPI refuses uploads whose metadata depends on a URL. So it's its own command:
+#   pip install git+https://github.com/ultralytics/CLIP.git
+
+[project.urls]
+Repository = "https://github.com/mbari-org/mbari-ml"
+Changelog = "https://github.com/mbari-org/mbari-ml/blob/main/CHANGELOG.md"
+Issues = "https://github.com/mbari-org/mbari-ml/issues"
+Paper = "https://arxiv.org/abs/2609.25500"
 
 [project.scripts]
 mbariml = "mbariml.cli:app"

@@ -1,7 +1,7 @@
 # mbari-ml pipeline
 
 [![arXiv](https://img.shields.io/badge/arXiv-2609.25500-b31b1b.svg)](https://arxiv.org/abs/2609.25500)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/mbari-org/mbari-ml/blob/main/LICENSE)
 
 Turn raw survey imagery **or video** into a curated, labeled DuckDB database,
 then out again as training data. Described in
@@ -16,7 +16,7 @@ then out again as training data. Described in
 | **Review** | `review`, `remap-labels`, `merge` | human review and relabeling; combining copies |
 | **Export** | `export {voc,yolo,id,html,stats}`, `query` | annotations, galleries, numbers |
 
-![The mbariml review GUI](docs/review_gui.png)
+![The mbariml review GUI](https://raw.githubusercontent.com/mbari-org/mbari-ml/main/docs/review_gui.png)
 
 *`mbariml review` — the curation GUI, laid out like MBARI's vars-gridview.
 Left: the label and confidence filters and the display-only view controls
@@ -28,18 +28,27 @@ adding ROIs by hand or with SAM3 above it and the selected box's details
 below. Along the bottom: favourite labels, then sort, verify, label and
 delete.*
 
-**Also in this repo:** [`cheat_sheet.txt`](cheat_sheet.txt) (one worked
+**Also in this repo:** [`cheat_sheet.txt`](https://github.com/mbari-org/mbari-ml/blob/main/cheat_sheet.txt) (one worked
 example per command, plus verbatim `--help` for all of them) ·
-[`docs/SCHEMA.md`](docs/SCHEMA.md) (what's in the database, column by
-column) · [`CHANGELOG.md`](CHANGELOG.md) (what changed, and why).
+[`docs/SCHEMA.md`](https://github.com/mbari-org/mbari-ml/blob/main/docs/SCHEMA.md) (what's in the database, column by
+column) · [`CHANGELOG.md`](https://github.com/mbari-org/mbari-ml/blob/main/CHANGELOG.md) (what changed, and why).
 
 ## Setup
 
 ```bash
+pip install mbariml
+```
+
+This installs the `mbariml` command (Python 3.10 or newer). To work on the
+code instead, install from a checkout:
+
+```bash
+git clone https://github.com/mbari-org/mbari-ml.git
+cd mbari-ml
 pip install -e .
 ```
 
-This installs the `mbariml` command. Because it's an **editable** install,
+Because that's an **editable** install,
 editing any `.py` file takes effect the next time you run `mbariml` — no
 reinstall needed. Re-run `pip install -e .` only when `pyproject.toml`
 changes (a new dependency, mainly). (`requirements.txt` is also kept, fixed,
@@ -54,7 +63,8 @@ ask where `sam3.pt` is (so does **File > Locate SAM3 Model...**), and review
 remembers it. To set it up from scratch, once:
 
 ```bash
-pip install -e ".[sam3]"   # adds Ultralytics' CLIP (not on PyPI; PyPI's `clip` is an unrelated tool)
+# Ultralytics' CLIP (not on PyPI; PyPI's `clip` is an unrelated tool)
+pip install git+https://github.com/ultralytics/CLIP.git
 hf auth login              # after requesting access at https://huggingface.co/facebook/sam3 (gated)
 mbariml sam3 download      # sam3.pt (~3.4 GB) into the Hugging Face cache
 mbariml review DB_PATH     # finds it there; no flag or env var needed
@@ -1315,7 +1325,7 @@ they're interactive, or they don't belong in the middle of a batch run.
 | Right-click similarity sort says **"no embedding"** | Run `mbariml embed` on the database first. |
 | Similarity sort **looks like it only sorted the current page** | It never does — it ranks the whole matching set. Check the status line: it reports the pool as *"all N matching ROIs"*, or *"M of N — … not embedded yet"* when a partial/interrupted `embed` is the limit. A `--label` filter, "Hide verified" or a confidence range also narrow the pool by design. |
 | Clustering or similarity results look **nonsensical** | Check you haven't mixed embeddings from two models in one database. If you changed `EMBEDDING_MODEL_NAME`, re-embed everything with `mbariml embed --force`. |
-| `embed` is **slow, and getting slower** | Confirm the device (it logs MPS/CUDA/CPU at startup), then check nothing else is competing for the GPU. The historical cause was a DuckDB write pattern, long since fixed — see [CHANGELOG.md](CHANGELOG.md). |
+| `embed` is **slow, and getting slower** | Confirm the device (it logs MPS/CUDA/CPU at startup), then check nothing else is competing for the GPU. The historical cause was a DuckDB write pattern, long since fixed — see [CHANGELOG.md](https://github.com/mbari-org/mbari-ml/blob/main/CHANGELOG.md). |
 | **"Open Video" does nothing useful** | Install IINA (macOS), mpv, VLC, or ffmpeg/ffplay — all honor a start position. Without one it falls back to your browser, which for a local file usually just hands off to the default app and opens at zero. |
 | **"Open Video" reports success but no window appears** | Fixed in v0.21.1. `iina-cli` could misdetect standard input and pass `--stdin` to IINA, which then waited for media on stdin and never played the file. If you are on an older version, upgrade or launch the player by hand. |
 | Opening an **older database** errors on a missing column | Only `review` and the two `infer` commands open through `init_curation_db`, which runs the `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` migrations; the rest open the file as-is. Open it once with `mbariml review` to migrate it in place, then re-run whatever failed. |
@@ -1345,17 +1355,17 @@ in:
 ```
 
 GitHub's "Cite this repository" button reads
-[`CITATION.cff`](CITATION.cff), which names the paper as the preferred citation
+[`CITATION.cff`](https://github.com/mbari-org/mbari-ml/blob/main/CITATION.cff), which names the paper as the preferred citation
 and the software as the fallback.
 
 ## Licence
 
-MIT — see [`LICENSE`](LICENSE). Copyright (c) 2026 Monterey Bay Aquarium
+MIT — see [`LICENSE`](https://github.com/mbari-org/mbari-ml/blob/main/LICENSE). Copyright (c) 2026 Monterey Bay Aquarium
 Research Institute (MBARI).
 
 Parts of the review GUI are adapted from MBARI's
 [vars-gridview](https://github.com/mbari-org/vars-gridview), also MIT. See
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for that attribution and for
+[`THIRD_PARTY_NOTICES.md`](https://github.com/mbari-org/mbari-ml/blob/main/THIRD_PARTY_NOTICES.md) for that attribution and for
 the licences of the dependencies, which are not all permissive — in particular
 Ultralytics YOLO is AGPL-3.0.
 
@@ -1364,4 +1374,4 @@ Ultralytics YOLO is AGPL-3.0.
 Version-by-version history — including the measured performance findings
 (DuckDB's per-statement fsync, the embedding throughput collapse, the
 clustering write pattern) and the correctness bugs behind the current design
-— now lives in [CHANGELOG.md](CHANGELOG.md).
+— now lives in [CHANGELOG.md](https://github.com/mbari-org/mbari-ml/blob/main/CHANGELOG.md).

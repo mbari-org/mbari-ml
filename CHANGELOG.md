@@ -11,9 +11,14 @@ recognizable.
 
 ---
 
-## Unreleased — Review by animal for fixed cameras, faster review GUI on large databases, outlier sort, confidence counts and sort, faster `embed`
+## 0.33.0 — merge databases, review by animal for fixed cameras, BioCLIP-2, new review layout, `pip install mbariml`
 
 Measured on a 575,796-ROI Coral Observatory database (M3 Ultra).
+
+**`pip install mbariml`.** mbariml is packaged for PyPI, so using it no longer needs a checkout;
+publishing a GitHub release uploads that version. PyPI refuses packages that depend on a URL, so the
+`sam3` extra is gone: SAM3's CLIP is now `pip install git+https://github.com/ultralytics/CLIP.git`. The
+package now carries `THIRD_PARTY_NOTICES.md`, with vars-gridview's licence, alongside `LICENSE`.
 
 **New `mbariml merge`: combine databases from several computers.** `mbariml merge laptop.duckdb
 lab.duckdb ship.duckdb merged.duckdb` writes one new database from copies of a project reviewed on

@@ -15,7 +15,8 @@ and the SAM3 controls are disabled, with the reason as their tooltip.
 
 Setup, once:
 
-  pip install -e ".[sam3]"   the `sam3` extra: Ultralytics' CLIP, not on PyPI
+  pip install git+https://github.com/ultralytics/CLIP.git
+                             Ultralytics' CLIP, not on PyPI
   mbariml sam3 download      sam3.pt into the Hugging Face cache. Gated:
                              request access at huggingface.co/facebook/sam3,
                              then `hf auth login`
@@ -63,7 +64,7 @@ OTHER_ENV_VARS = ("SAM3_MODEL",)  # the stand-alone sam3_box_tightening_script.p
 # Where review keeps the model it last loaded (QSettings, as the rest of
 # review's settings -- see main_window).
 SETTINGS_ORG, SETTINGS_APP, SETTINGS_KEY = "MBARI", "mbariml review", "sam3/model_path"
-CLIP_INSTALL = "pip install -e \".[sam3]\" (from the mbari-ml checkout), or pip install git+https://github.com/ultralytics/CLIP.git"
+CLIP_INSTALL = "pip install git+https://github.com/ultralytics/CLIP.git"
 HF_REPO = "facebook/sam3"
 HF_FILENAME = "sam3.pt"
 

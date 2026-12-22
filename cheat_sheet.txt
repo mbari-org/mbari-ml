@@ -4,20 +4,22 @@ Described in: Lundsten, Barnard & Caress (2026), "mbariml: a curation pipeline
 for turning deep-sea imagery and video into object-detection training data",
 arXiv:2609.25500 -- https://arxiv.org/abs/2609.25500
 
-Regenerated for the unified `mbariml` CLI (v0.28.0). The full, authoritative
+Regenerated for the unified `mbariml` CLI (v0.33.0). The full, authoritative
 --help output for every command is captured verbatim at the bottom of this
 file -- if this walkthrough and --help ever disagree, trust --help (it's
 generated straight from the code, not hand-maintained).
 
 SETUP
 -----
+    pip install mbariml
+or, to work on the code, from a checkout of the repo:
     pip install -e .
-This installs the `mbariml` command (see pyproject.toml). Confirm it worked:
+Either installs the `mbariml` command (see pyproject.toml). Confirm it worked:
     mbariml --help
 requirements.txt is also kept, for anyone who just wants
 `pip install -r requirements.txt` without an editable install.
 
-Because that's an *editable* install, editing any .py file takes effect the
+Because `-e` is an *editable* install, editing any .py file takes effect the
 next time you run `mbariml` -- no reinstall needed. Re-run `pip install -e .`
 only when pyproject.toml changes (a new dependency, mainly).
 
@@ -525,7 +527,8 @@ review (interactive GUI)
   SAM3 setup, once (optional -- nothing else needs it). If review can't find
   the model, the SAM3 buttons still work: they ask where sam3.pt is (so does
   File > Locate SAM3 Model...), and review remembers it.
-    pip install -e ".[sam3]"   Ultralytics' CLIP (not on PyPI)
+    pip install git+https://github.com/ultralytics/CLIP.git
+                               Ultralytics' CLIP (not on PyPI)
     hf auth login              after requesting access at
                                huggingface.co/facebook/sam3 (gated)
     mbariml sam3 download      sam3.pt (~3.4 GB) into the Hugging Face cache
@@ -786,7 +789,7 @@ middle of a batch run. Run them directly, any time.
 ==============================================================================
 FULL --help REFERENCE
 ==============================================================================
-Captured verbatim against v0.32.0 (2026-11-30). Run `mbariml <command> --help`
+Captured verbatim against v0.33.0 (2026-12-22). Run `mbariml <command> --help`
 yourself any time to get the current, authoritative version of any of this.
 
 mbariml --help
@@ -1221,7 +1224,8 @@ mbariml review --help
 │ --sam3-model        <str>   Path to SAM3 weights (sam3.pt) to enable 'Add ROI with SAM3' and     │
 │                             'Tighten Boxes'. Optional; defaults to $MBARIML_SAM3_MODEL, else the │
 │                             copy `mbariml sam3 download` fetched. Also needs Ultralytics' CLIP:  │
-│                             pip install -e ".[sam3]". `mbariml sam3 check` says what's missing.  │
+│                             pip install git+https://github.com/ultralytics/CLIP.git. `mbariml    │
+│                             sam3 check` says what's missing.                                     │
 │ --list              <str>   Open with the boxes listed in this CSV (roi_index column; a          │
 │                             'suggested' or 'note' column is shown on each tile). Same as the     │
 │                             Open List... button.                                                 │
